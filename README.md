@@ -30,6 +30,12 @@ Or add it to your app's Gemfile:
 bundle add werb
 ```
 
+Then get this computer ready to build, once:
+
+```bash
+werb configure
+```
+
 ## All of it
 
 This is everything you write to make your web app a desktop app:
@@ -75,6 +81,7 @@ packages the result. Everything further down this page is optional.
 
 ```bash
 gem install werb
+werb configure
 werb new my_app
 cd my_app
 bundle install
@@ -85,6 +92,7 @@ werb dev
 
 ```bash
 bundle add werb
+werb configure   # once per computer
 werb init --url https://app.example.com
 werb dev        # try it in a desktop window
 werb dist all   # package it for every system
