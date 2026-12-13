@@ -342,6 +342,21 @@ class WerbTest < Minitest::Test
     end
   end
 
+  def test_macos_objc_registrations_match_their_selectors
+    source = File.read("#{ROOT}/shell/desktop_macos.rb")
+    defs = source.scan(/^\s*def (\w+)\(([^)]*)\)/).to_h { |name, params| [name, params.split(",").size] }
+    adds = source.scan(/ObjC\.add_\w+\(\w+,\s*selector\("([^"]+)"\),\s*method\(:(\w+)\),\s*"([^"]+)"\)/)
+    refute_empty adds
+    assert_equal source.scan(/ObjC\.add_\w+\(/).size, adds.size
+
+    adds.each do |sel, fn, types|
+      assert_includes types, "@:", "#{sel} encoding #{types}"
+      argc = types.split("@:", 2).last.scan(/@\?|\^.|./).size
+      assert_equal argc, sel.count(":"), "#{sel} vs #{types}"
+      assert_equal argc + 2, defs[fn], "#{sel} -> #{fn}"
+    end
+  end
+
   # The promise of the project: every source file is Ruby.
   def test_every_source_file_is_ruby
     other = Dir.chdir(ROOT) { Dir.glob("{lib,exe,shell,test}/**/*.{c,h,m,mm,cc,cpp,rs,go,js,ts,sh,swift,zig}") }
