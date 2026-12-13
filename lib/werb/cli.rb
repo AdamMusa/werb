@@ -6,10 +6,10 @@ require_relative "builder"
 module Werb
   class CLI
     HELP = <<~TEXT
-      werb — ship your Ruby web app as a native app
+      werb: ship your web app as a native app
 
         werb new my_app                           create a new app, ready to run
-        werb init --url https://app.example.com   add werb to the app in this folder (Rails, Sinatra, any Rack app)
+        werb init --url https://app.example.com   add werb to the web app in this folder (any language)
         werb dev                                  open this app in a desktop window, served from this folder
         werb preview                              open the address from werb.rb in a desktop window
         werb build [macos] [windows] [linux]      assemble the app into build/ (default: this system)
@@ -138,9 +138,9 @@ module Werb
       name = options[:name] || Config.guess_name(Dir.pwd)
       icon = Config.existing(Dir.pwd, "public/icon.png") && "public/icon.png"
       File.write(path, config_text(name: name, url: options[:url], icon: icon, server: server, framework: framework))
-      puts "Wrote #{path} for “#{name}” (#{framework} app)."
+      puts "Wrote #{path} for “#{name}” (#{framework == "Ruby" ? "web" : framework} app)."
       puts "Set app.url to your app's address before building." if options[:url].to_s.empty?
-      puts "Set app.server so that `werb dev` can start the app." if framework == "Ruby"
+      puts "Set app.server so that `werb dev` can start the app (any command works: Django, Laravel, Node, …)." if framework == "Ruby"
       puts "No public/icon.png found: set app.icon to give the app an icon." unless icon
     end
 
@@ -315,25 +315,25 @@ module Werb
 
       puts "werb #{VERSION} on #{Werb.platform}", "", "Spinel (compiles werb's Ruby runtime to a native program):"
       spinel = ENV["WERB_SPINEL"] || File.join(Werb.home, "spinel", "spinel")
-      puts "  " + if File.executable?(spinel) then "ready — #{spinel}"
-                  elsif trouble then "not set up — #{trouble}"
-                  else "not set up — run `werb configure`"
+      puts "  " + if File.executable?(spinel) then "ready: #{spinel}"
+                  elsif trouble then "not set up: #{trouble}"
+                  else "not set up: run `werb configure`"
                   end
       puts "  The runtimes shipped with the gem work without it." unless File.executable?(spinel)
       puts "", "Runtimes (the compiled program inside every app):"
       PLATFORMS.each do |platform|
         path = Werb.shell_path(platform)
         source = path.start_with?(Werb.shells_dir) ? "shipped with the gem" : "compiled on this computer"
-        puts format("  %-16s %s", platform, File.file?(path) ? "ready — #{source}, #{(File.size(path) / 1024.0).round} KB" : "not available")
+        puts format("  %-16s %s", platform, File.file?(path) ? "ready: #{source}, #{(File.size(path) / 1024.0).round} KB" : "not available")
       end
       puts "", "Packages `werb dist` can make here:"
       host_mac = Werb.platform.start_with?("macos")
       { "macOS   .dmg" => host_mac ? tool("hdiutil") : "needs a Mac (elsewhere a macOS app is zipped)",
         "macOS   signing" => host_mac ? tool("codesign") : "needs a Mac",
-        "Windows setup" => "ready — made by werb itself",
-        "Linux   .deb" => "ready — made by werb itself",
+        "Windows setup" => "ready: made by werb itself",
+        "Linux   .deb" => "ready: made by werb itself",
         "Linux   .rpm" => tool("rpmbuild", "install rpm (apt install rpm · dnf install rpm-build · brew install rpm)"),
-        "any     .zip .tar.gz" => "ready — made by werb itself" }.each { |name, state| puts format("  %-22s %s", name, state) }
+        "any     .zip .tar.gz" => "ready: made by werb itself" }.each { |name, state| puts format("  %-22s %s", name, state) }
       puts "", "Settings:"
       if (path = Werb.config_path)
         config = Config.load
@@ -343,9 +343,9 @@ module Werb
         rescue Error => e
           e.message
         end
-        puts "  #{path}  #{problem ? "needs attention — #{problem}" : "ready — #{config.name} #{config.version}"}"
+        puts "  #{path}  #{problem ? "needs attention: #{problem}" : "ready: #{config.name} #{config.version}"}"
       else
-        puts "  no werb.rb here — run `werb init` in your app, or `werb new my_app`"
+        puts "  no werb.rb here: run `werb init` in your app, or `werb new my_app`"
       end
       ready = File.file?(Werb.shell_path(Werb.platform))
       puts "", ready ? "This computer is ready: `werb dev`, `werb build`, `werb dist`." : "There is no runtime for #{Werb.platform} yet, and one could not be compiled here (see Spinel above)."
@@ -354,7 +354,7 @@ module Werb
 
     def tool(name, hint = "not found")
       found = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).any? { File.executable?(File.join(_1, name)) }
-      found ? "ready — uses #{name}" : "not available — #{hint}"
+      found ? "ready: uses #{name}" : "not available: #{hint}"
     end
 
     # Fetches Spinel at the revision the runtime is written against, builds it,

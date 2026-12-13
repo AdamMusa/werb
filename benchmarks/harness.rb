@@ -12,6 +12,8 @@
 
 require "json"
 require "open3"
+require "shellwords"
+require "tmpdir"
 require "tmpdir"
 require "time"
 
@@ -122,18 +124,33 @@ def run_once(app)
   exe = File.join(HERE, app[:app], "Contents", "MacOS", app[:exe])
   before = process_table
   started = now
-  stdin, output, thread = Open3.popen2e(app.fetch(:env, {}), [exe, exe])
-  stdin.close
-  pid = thread.pid
+  # Started the way a person starts an app (through `open`), so that it comes to
+  # the front: macOS does not draw a web view hidden behind other windows. The
+  # app's output goes to a file, which is read as it grows.
+  log = File.join(Dir.tmpdir, "bench-#{app[:id]}-#{Process.pid}.log")
+  File.write(log, "")
+  flags = app.fetch(:env, {}).flat_map { |key, value| ["--env", "#{key}=#{value}"] }
+  system("open", "-n", "--stdout", log, "--stderr", log, *flags, File.join(HERE, app[:app]))
+  pid = nil
+  200.times do
+    pid = `pgrep -n -f #{Shellwords.escape(Regexp.escape(exe))}`.to_i
+    break if pid > 0
+    sleep 0.01
+  end
+  raise "#{app[:id]} did not start" unless pid && pid > 0
+  output = File.open(log)
   result = { pid: pid, started_at: Time.now.utc.iso8601(3) }
   lines = []
   loaded = nil
   begin
     deadline = started + LOAD_TIMEOUT
     until loaded
-      remaining = deadline - now
-      break if remaining <= 0 || !IO.select([output], nil, nil, remaining)
-      line = output.gets or break
+      break if now > deadline || !alive?(pid)
+      line = output.gets
+      unless line
+        sleep 0.003
+        next
+      end
       at = now
       lines << line.chomp
       loaded = at if line.match?(app[:marker])
@@ -142,7 +159,7 @@ def run_once(app)
       result[:page_loaded_ms] = ((loaded - started) * 1000).round(1)
       result[:marker_line] = lines.last
       # Keep draining output so the app never blocks on a full pipe.
-      drain = Thread.new { output.each_line { |line| lines << line.chomp } rescue nil }
+      drain = Thread.new { nil }
       sleep SETTLE_SECONDS
       table = process_table
       children = descendants(table, pid)
@@ -171,7 +188,7 @@ def run_once(app)
       result.merge!(window_check(app, pid))
       drain.kill
     else
-      result[:error] = thread.alive? ? "no page-loaded line within #{LOAD_TIMEOUT} s" : "app exited before page-loaded line (status #{thread.value.exitstatus.inspect})"
+      result[:error] = alive?(pid) ? "no page-loaded line within #{LOAD_TIMEOUT} s" : "app exited before page-loaded line"
     end
   ensure
     table = process_table

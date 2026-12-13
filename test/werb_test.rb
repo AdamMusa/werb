@@ -166,6 +166,7 @@ class WerbTest < Minitest::Test
       result = builder(dir, "macos-arm64", mac ? %w[dmg zip] : %w[zip]).build
       assert File.file?("#{result[:app]}/Contents/MacOS/BlueWhale")
       assert_includes File.read("#{result[:app]}/Contents/Info.plist"), "com.example.bluewhale"
+      assert_includes File.read("#{result[:app]}/Contents/Info.plist"), "<key>MallocSpaceEfficient</key><string>1</string>"
       assert_includes File.read("#{result[:app]}/Contents/Resources/desktop.conf"), "name=Blue Whale"
       assert_equal "PK".b, File.binread(result[:zip], 2)
       assert_operator File.size(result[:dmg]), :>, 100_000 if mac
@@ -294,7 +295,7 @@ class WerbTest < Minitest::Test
         files.each { |name, body| FileUtils.mkdir_p(File.dirname("#{app}/#{name}")) && File.write("#{app}/#{name}", body) }
         Dir.chdir(app) do
           out, = capture_io { Werb::CLI.new.run(%w[init --url https://x.example.com]) }
-          assert_match(/Wrote #{Regexp.escape(path)} for “Blue Whale” \(#{framework} app\)/, out)
+          assert_match(/Wrote #{Regexp.escape(path)} for “Blue Whale” \(#{framework == "Ruby" ? "web" : framework} app\)/, out)
           config = Werb::Config.load(app)
           assert_equal "Blue Whale", config.name
           server ? assert_equal(server, config.server) : assert_nil(config.server)
@@ -308,13 +309,13 @@ class WerbTest < Minitest::Test
   def test_configure_reports_readiness
     in_app do
       out, = capture_io { Werb::CLI.new.run(%w[configure --check]) }
-      assert_match(/#{Werb.platform}\s+ready — shipped with the gem/, out)
-      assert_match(/Windows setup\s+ready — made by werb itself/, out)
-      assert_match(%r{config/werb\.rb  ready — Blue Whale 1\.0\.0}, out)
+      assert_match(/#{Werb.platform}\s+ready: shipped with the gem/, out)
+      assert_match(/Windows setup\s+ready: made by werb itself/, out)
+      assert_match(%r{config/werb\.rb  ready: Blue Whale 1\.0\.0}, out)
       assert_match(/This computer is ready/, out)
       File.write("config/werb.rb", "Werb.configure { |app| app.url = \"https://x.example.com\"; app.version = \"1\" }\n")
       out, = capture_io { Werb::CLI.new.run(%w[configure --check]) }
-      assert_match(/needs attention — werb\.rb: app\.version must be three numbers/, out)
+      assert_match(/needs attention: werb\.rb: app\.version must be three numbers/, out)
     end
   end
 

@@ -1,3 +1,53 @@
+# Second run: every window in front (2026-12-13)
+
+The first run (below) started each program directly, and macOS left some
+windows behind others; a hidden web view is not drawn, which made Tauri and
+Flutter look lighter than they are. This run starts each app through `open`,
+as a person would, so its window comes to the front. All 30 measured runs
+(6 tools × 5) drew the page. The harness is `harness.rb`; the first run's
+numbers are kept below for the record, but these supersede them.
+
+| Tool | Launch to page loaded: median (min–max) | phys_footprint: app / web engine / total | RSS total | Page drawn |
+| --- | ---: | ---: | ---: | ---: |
+| werb | 1046 ms (1011–1153) | 26.2 / 118.6 / 144.8 MB | 247 MB | 5/5 |
+| Rust (wry + tao) | 1360 ms (992–1807) | 25.4 / 125.5 / 150.8 MB | 190 MB | 5/5 |
+| Tauri | 1170 ms (1061–1467) | 26.7 / 122.6 / 149.3 MB | 202 MB | 5/5 |
+| Electron | 1598 ms (1312–2031) | 41.4 / 173.4 / 214.5 MB | 407 MB | 5/5 |
+| Flutter | 1489 ms (1142–2908) | 33.0 / 126.9 / 160.4 MB | 211 MB | 5/5 |
+| Ruflet | 1525 ms (1347–1591) | 78.2 / 126.8 / 204.6 MB | 241 MB | 5/5 |
+
+Notes: times include `open`'s own start-up cost (the same for every tool) and
+the network. In one werb run six WebKit helper processes appeared after launch
+instead of three (another app on the machine started a web view); medians are
+used throughout. Electron's "web engine" figure is its own helper processes.
+RSS counts memory shared with other processes and swings with what else is
+running, which is why the README quotes phys_footprint.
+
+Afterwards werb gained `MallocSpaceEfficient=1` in its macOS `Info.plist`
+(`LSEnvironment`). Measured alone with the same harness, five runs, all drawn:
+app process 24.4 MB median (24.1–25.2), against 26.2 MB before. Run directly
+with the variable set, three runs each: 26.9 MB without, 24.7 MB with.
+
+## Build time (2026-12-13)
+
+From scratch to a runnable app, dependencies already downloaded, same Mac.
+
+| Tool | Command | Seconds |
+| --- | --- | ---: |
+| werb | `werb build` | 0.15, 0.13, 0.13 |
+| werb, with installer | `werb dist` (.dmg) | 5.16, 4.14, 5.15 |
+| Electron | `electron-packager` after removing `dist/` | 1.8 |
+| Rust (wry + tao) | `cargo clean`, then `cargo build --release` and bundling | 17.18 |
+| Flutter | `build/` removed, then `flutter build macos --release` | 34.4 |
+| Ruflet | `build/client/build` removed, then the Flutter step only | 58.51 |
+| Tauri | `cargo clean`, then `tauri build --bundles app` | 72.27 |
+| Tauri, with installer | `tauri build --bundles dmg` | failed after 162 s: "Finder got an error: AppleEvent timed out" |
+
+One run each except werb. Ruflet's figure leaves out everything `ruflet build`
+does before Flutter, which could not be re-run cleanly here.
+
+---
+
 # Desktop shell benchmark: one window showing https://alkimist.dev/
 
 Date: 2026-12-13 (run started 00:14 local time).

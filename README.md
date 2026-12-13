@@ -2,20 +2,63 @@
 
 # werb
 
-**Ship your Ruby web app as a native app.**
+**Ship your web app as a native app.**
 
-A cross-platform webview runtime in pure Ruby — half a megabyte, no Electron, no Rust.
+A cross-platform webview runtime in pure Ruby. Half a megabyte, no Electron, no Rust.
 
-Werb takes a Ruby web app — Rails, Sinatra, anything on Rack — and makes it a
-native app for macOS, Windows and Linux. Its runtime is Ruby source compiled
+Werb takes any web app (Rails, Sinatra, Hanami, Django, Laravel, Phoenix,
+Next.js, whatever serves your pages) and makes it a native app for macOS,
+Windows and Linux. Its runtime is Ruby source compiled
 ahead of time by [Spinel](https://github.com/matz/spinel), and it renders with
 the web view each operating system already has.
 
-[Quick start](#quick-start) · [Benchmarks](#benchmarks) · [Configuration](#configuration) · [Packaging](#packaging) · [How it works](#how-it-works)
+[Install](#install) · [Quick start](#quick-start) · [Benchmarks](#benchmarks) · [Configuration](#configuration) · [Packaging](#packaging) · [How it works](#how-it-works)
 
 </div>
 
 ---
+
+## Install
+
+```bash
+gem install werb
+```
+
+Or add it to your app's Gemfile:
+
+```bash
+bundle add werb
+```
+
+Then get this computer ready to build, once:
+
+```bash
+werb configure
+```
+
+## All of it
+
+This is everything you write to make your web app a desktop app:
+
+```ruby
+# werb.rb
+Werb.configure do |app|
+  app.name = "My App"
+  app.url  = "https://myapp.com"
+end
+```
+
+And everything you run:
+
+```bash
+werb dev     # see it in a desktop window
+werb dist    # get the installer to hand out
+```
+
+There is nothing else to learn. No new language, no API to call from your
+pages, no project to restructure. Your app keeps its routes, views, CSS and
+JavaScript exactly as they are; werb puts a native window around it and
+packages the result. Everything further down this page is optional.
 
 ## Highlights
 
@@ -38,16 +81,18 @@ the web view each operating system already has.
 
 ```bash
 gem install werb
+werb configure
 werb new my_app
 cd my_app
 bundle install
 werb dev
 ```
 
-**An app you already have** — Rails, Sinatra, Hanami, Roda, any Rack app
+**An app you already have**, in any language or framework
 
 ```bash
 bundle add werb
+werb configure   # once per computer
 werb init --url https://app.example.com
 werb dev        # try it in a desktop window
 werb dist all   # package it for every system
@@ -72,54 +117,98 @@ Each app opens one 1200 × 800 window on <https://alkimist.dev/>, a production
 Rails app. Apple M2, macOS 27, five runs each after a warm-up, taken in
 rotation so that network swings fall on every tool alike.
 
+### werb against the rest, at a glance
+
+| Compared with | werb is smaller | werb builds faster | werb starts faster | werb uses less memory |
+|---|---:|---:|---:|---:|
+| Electron | **564×** | **14×** | **1.53×** | **1.48×** |
+| Ruflet | **177×** | **450×** ¹ | **1.46×** | **1.41×** |
+| Flutter | **83×** | **265×** | **1.42×** | **1.11×** |
+| Tauri 2 | **6.9×** | **556×** | **1.12×** | **1.03×** |
+| Rust (wry + tao) | **1.6×** | **132×** | **1.30×** | **1.04×** |
+
+*Smaller*: size of the app. *Builds faster*: from source to a runnable app.
+*Starts faster*: launch to page loaded. *Less memory*: the app with its web
+engine. The full numbers follow.
+
+### Build time
+
+| | Build the app | Compared with werb | Make the installer (.dmg) |
+|---|---:|---:|---:|
+| **werb** | **0.13 s** | baseline | **5.2 s** |
+| Electron | 1.8 s | 14× slower | no command of its own |
+| Rust (wry + tao) | 17.2 s | 132× slower | no command of its own |
+| Flutter | 34.4 s | 265× slower | no command of its own |
+| Ruflet | 58.5 s ¹ | 450× slower | no command of its own |
+| Tauri 2 | 72.3 s | 556× slower | failed here ³ |
+
+*Build the app*: a build from scratch to a runnable app, with every tool's
+dependencies already downloaded. Werb's is the median of three; the others
+were timed once. *Make the installer*: the tool's own command for a disk image.
+
+Werb is in a different class here because it compiles nothing on your
+machine: its runtime was compiled ahead of time and ships in the gem, so a
+build is a copy, a settings file and an icon. Rust, Tauri, Flutter and Ruflet
+compile your app's shell from source each time. Electron is quick for the same
+reason werb is (it copies a prebuilt program), but that program is 264 MB.
+Nearly all of werb's 5 seconds for the installer is macOS's own disk image
+tool; `werb dist --zip` takes under a second.
+
+³ `tauri build --bundles dmg` ran for 162 s and then stopped: its script
+drives Finder to lay out the disk image, and Finder did not answer.
+
 ### Footprint
 
-| | App size | Download | Engines shipped inside | To build it you install |
-|---|---:|---:|---|---|
-| **werb** | **0.47 MB** | **0.24 MB** | none | Ruby |
-| Rust (wry + tao) | 0.72 MB | 0.35 MB | none | Rust, Xcode tools |
-| Tauri 2 | 3.2 MB | 1.3 MB | none | Rust, Node, Xcode tools |
-| Flutter | 38.8 MB | 15.5 MB | Flutter's own rendering engine | Flutter SDK, Xcode |
-| Ruflet | 82.5 MB | 32.3 MB | Flutter's engine and a Ruby runtime | Ruby, Flutter SDK, Xcode, CocoaPods |
-| Electron | 263.6 MB | 119.2 MB | a whole browser (Chromium) and Node | Node |
+| | App size | Compared with werb | Download | Engines shipped inside | To build it you install |
+|---|---:|---:|---:|---|---|
+| **werb** | **0.47 MB** | baseline | **0.24 MB** | none | Ruby |
+| Rust (wry + tao) | 0.72 MB | 1.6× larger | 0.35 MB | none | Rust, Xcode tools |
+| Tauri 2 | 3.2 MB | 6.9× larger | 1.3 MB | none | Rust, Node, Xcode tools |
+| Flutter | 38.8 MB | 83× larger | 15.5 MB | Flutter's own rendering engine | Flutter SDK, Xcode |
+| Ruflet | 82.5 MB | 177× larger | 32.3 MB | Flutter's engine and a Ruby runtime | Ruby, Flutter SDK, Xcode, CocoaPods |
+| Electron | 263.6 MB | 564× larger | 119.2 MB | a whole browser (Chromium) and Node | Node |
 
 All six draw the page with a web view; five of them use the one built into
 macOS (Flutter and Ruflet through a plugin, on top of the engine they ship for
-their own interface), and Electron brings its own. Werb is the smallest by a
-wide margin: about a third smaller than hand-written
-Rust, 7 times smaller than Tauri, 80 times smaller than Flutter and 560 times
-smaller than Electron.
+their own interface), and Electron brings its own.
 
 ### Start-up and memory
 
-| | Launch to page loaded | Memory, the app itself | Memory, with the web engine |
-|---|---:|---:|---:|
-| **werb** | **905 ms** (880–948) | 28 MB | 145 MB |
-| Rust (wry + tao) | 927 ms (888–956) | 28 MB | 145 MB |
-| Tauri 2 | 950 ms (947–1004) | 27 MB | being re-measured ¹ |
-| Flutter | 1019 ms (1001–1390) | 32 MB | being re-measured ¹ |
-| Electron | 1056 ms (896–1168) | 43 MB | 216 MB |
-| Ruflet | 1222 ms (1200–1928) | 91 MB | 210 MB ² |
+| | Launch to page loaded | werb is | Memory, the app itself | Memory, with the web engine | werb uses |
+|---|---:|---:|---:|---:|---:|
+| **werb** | **1046 ms** (1011–1153) | baseline | **24 MB** ² | **145 MB** | baseline |
+| Tauri 2 | 1170 ms (1061–1467) | 1.12× faster | 27 MB | 149 MB | 1.03× less |
+| Rust (wry + tao) | 1360 ms (992–1807) | 1.30× faster | 25 MB | 151 MB | 1.04× less |
+| Flutter | 1489 ms (1142–2908) | 1.42× faster | 33 MB | 160 MB | 1.11× less |
+| Ruflet | 1525 ms (1347–1591) | 1.46× faster | 78 MB | 205 MB ¹ | 1.41× less |
+| Electron | 1598 ms (1312–2031) | 1.53× faster | 41 MB | 215 MB | 1.48× less |
 
-*Launch to page loaded*: median (range), from starting the program to its
-"page finished loading" event; the page comes over the internet.
+*werb is … faster* compares median start-up times; *werb uses … less* compares
+memory with the web engine (Electron's 215 MB is 1.48 times werb's 145 MB).
+*Launch to page loaded*: median (range) of five runs, from opening the app to
+its "page finished loading" event; the page comes over the internet.
 *Memory*: what macOS charges each process (`phys_footprint`, the figure
 Activity Monitor shows), ten seconds after the page has loaded. *The app
 itself* is the tool's own process; *with the web engine* adds the processes
-that draw the page.
+that draw the page. Every app was opened in front and its window captured
+afterwards to confirm the page was really drawn, and all 30 runs were.
 
-**How to read this.** Werb, Rust and Tauri all draw with the same system web
-view, and once a page is on screen that web view is nearly all of the cost:
-the three are level on start-up and memory, within the run-to-run spread. What
-werb changes is everything around the web view — the size of what you ship,
-the toolchain you need, and the language you work in. Electron pays for
-carrying its own browser in both size and memory.
+**How to read this.** Werb, Tauri and Rust all draw with the same system web
+view, and once a page is on screen that web view is nearly all of the cost.
+The three are within a megabyte or two of each other on memory, and their
+start-up ranges overlap, so werb's lead in the median here is not a claim that it is
+faster. What werb changes is everything around the web view: the size of what
+you ship, the toolchain you need, and the language you work in. Flutter and
+Ruflet add their own engine's memory on top, and Electron pays for carrying a
+whole browser.
 
-¹ In the first run the Tauri and Flutter windows stayed blank behind other
-windows, which made them look lighter than they are. They are being measured
-again with the page drawn.<br>
-² Ruflet 0.0.23 did not build as published on this toolchain and needed local
-patches; its row is not reproducible from the released gems alone.
+¹ Ruflet 0.0.23 did not build as published on this toolchain and needed local
+patches; its row is not reproducible from the released gems alone. Its build
+time counts only the Flutter step, so the real figure is higher.<br>
+² Werb asks macOS's allocator to favour memory over speed (`MallocSpaceEfficient`),
+which takes its own process from 26 MB to 24 MB. This was added after the
+six-tool run and measured the same way, five runs; the last column is from the
+six-tool run, before the change.
 
 Full method, raw numbers and every caveat: [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
 The harness is [benchmarks/harness.rb](benchmarks/harness.rb).
@@ -143,7 +232,7 @@ works, what was checked, what was not.
 | Command | What it does |
 |---|---|
 | `werb new NAME` | Create a new app, ready to run: a small Sinatra app with its `werb.rb`. |
-| `werb init` | Add werb to the app in this folder. Detects Rails, Sinatra and Rack. Options: `--url`, `--name`, `--force`. |
+| `werb init` | Add werb to the app in this folder. Rails, Sinatra and other Ruby frameworks are set up for you; for anything else, add one `app.server` line. Options: `--url`, `--name`, `--force`. |
 | `werb dev` | Start the app on this computer and open it in a desktop window. |
 | `werb preview` | Open the deployed address (`app.url`) in a desktop window, without building. |
 | `werb configure` | Set everything up and get this computer ready to build. `--check` only reports. |
@@ -166,24 +255,39 @@ computer, and then reports what is ready:
 
 ```text
 Spinel (compiles werb's Ruby runtime to a native program):
-  ready — ~/.werb/spinel/spinel
+  ready: ~/.werb/spinel/spinel
 Runtimes (the compiled program inside every app):
-  macos-arm64      ready — shipped with the gem, 456 KB
-  windows-x86_64   ready — shipped with the gem, 457 KB
-  linux-x86_64     ready — shipped with the gem, 522 KB
+  macos-arm64      ready: shipped with the gem, 456 KB
+  windows-x86_64   ready: shipped with the gem, 457 KB
+  linux-x86_64     ready: shipped with the gem, 522 KB
   …
 Packages `werb dist` can make here:
-  macOS   .dmg           ready — uses hdiutil
-  Windows setup          ready — made by werb itself
-  Linux   .deb           ready — made by werb itself
-  Linux   .rpm           not available — install rpm
+  macOS   .dmg           ready: uses hdiutil
+  Windows setup          ready: made by werb itself
+  Linux   .deb           ready: made by werb itself
+  Linux   .rpm           not available: install rpm
 Settings:
-  config/werb.rb  ready — My App 1.0.0
+  config/werb.rb  ready: My App 1.0.0
 
 This computer is ready: `werb dev`, `werb build`, `werb dist`.
 ```
 
 `werb configure --check` prints the report without setting anything up.
+
+### Any language
+
+Werb is written in Ruby, but the app it wraps does not have to be. The
+runtime shows a web address in a native window, so anything that serves
+pages works. Tell `werb dev` how to start yours:
+
+```ruby
+app.server = "python manage.py runserver 127.0.0.1:%{port}"   # Django
+app.server = "php artisan serve --host=127.0.0.1 --port=%{port}"   # Laravel
+app.server = "npm run dev -- --port %{port}"                  # Node
+```
+
+The developer needs Ruby installed to run the `werb` command. The people who
+use the finished app need nothing.
 
 ## Configuration
 
@@ -215,19 +319,19 @@ end
 | Setting | Purpose | Default |
 |---|---|---|
 | `app.name` | Name of the app and its window | The app's module or folder name |
-| `app.url` | Address the packaged app shows | — (required to build) |
+| `app.url` | Address the packaged app shows | none (required to build) |
 | `app.server` | Command `werb dev` runs to start the app; `%{port}` is filled in | Detected by `werb init` |
 | `app.identifier` | Unique id, reverse-domain style | `com.example.<name>` |
 | `app.version` | Three numbers, shown by the system and in file names | `1.0.0` |
-| `app.window` | `width:` and `height:` | — |
+| `app.window` | `width:` and `height:` | 1100 × 760 |
 | `app.icon` | One PNG, converted to `.icns`, `.ico` and the Linux menu icon | `public/icon.png` |
 | `app.icon macos:, windows:, linux:` | Your own `.icns`, `.ico` or `.png` for one system, used as it is | Made from `app.icon` |
 | `app.splash` | Shown while the app loads | Icon and name |
 | `app.description` | One line for installers and package managers | `<name> desktop app` |
 | `app.publisher`, `app.email` | Publisher in the Windows installer; maintainer of Linux packages | The app's name |
-| `app.homepage` | Listed in Linux packages | — |
+| `app.homepage` | Listed in Linux packages | none |
 | `app.license` | Licence named in the `.rpm` | `Proprietary` |
-| `app.copyright` | Shown by macOS in *Get Info* | — |
+| `app.copyright` | Shown by macOS in *Get Info* | none |
 | `app.categories` | Sections of the Linux applications menu | `"Utility"` |
 
 Mistakes are reported before anything is built, in the file's own terms:
@@ -250,13 +354,13 @@ little sooner, but the window is empty until then.
 ## Packaging
 
 `werb build` assembles the runnable app; `werb dist` wraps it in the form each
-system's users expect. Name other forms with flags — several at once is fine.
+system's users expect. Name other forms with flags; several at once is fine.
 
 | System | Default | Also |
 |---|---|---|
-| macOS | `--dmg` — disk image with the app and an Applications shortcut | `--zip` |
-| Windows | `--setup` — installer | `--zip` |
-| Linux | `--deb` — Debian, Ubuntu | `--rpm`, `--tar`, `--zip` |
+| macOS | `--dmg`: disk image with the app and an Applications shortcut | `--zip` |
+| Windows | `--setup`: installer | `--zip` |
+| Linux | `--deb`: Debian, Ubuntu | `--rpm`, `--tar`, `--zip` |
 
 ```bash
 werb dist                        # this system, default package
@@ -268,7 +372,7 @@ werb dist all                    # every system, each in its default form
 **Windows installer.** Needs no administrator rights. Installs for the current
 user, adds Start Menu and Desktop shortcuts, and registers the app under
 *Installed apps* with a working Uninstall. The installer is the app's own
-program carrying its files — Ruby like the rest, so there is no NSIS, WiX or
+program carrying its files. It is Ruby like the rest, so there is no NSIS, WiX or
 Inno Setup to install.
 
 **Debian package.** Installs to `/opt/<app>`, adds a menu entry and icon, and
@@ -311,10 +415,10 @@ interface, with no binding layer in another language:
 
 A packaged app can run in two ways:
 
-- **Hosted** — the window shows your deployed app. None of your code, data or
+- **Hosted.** The window shows your deployed app. None of your code, data or
   secrets ship inside it, and every deploy reaches every user at once. This is
   what `werb build` and `werb dist` produce.
-- **Local** — the runtime starts your app's own server on a free port and shows
+- **Local.** The runtime starts your app's own server on a free port and shows
   that. This is what `werb dev` does while you work.
 
 ## Platforms
@@ -328,13 +432,13 @@ A packaged app can run in two ways:
 | Linux, arm64 | 0.60 MB | WebKitGTK 4.1 | Ubuntu 22.04 |
 
 Every push runs each runtime on its own system and checks that a page appears,
-then installs each package the way a user would — opens the disk image,
-installs the `.deb`, runs Setup and Uninstall — and starts the installed app.
+then installs each package the way a user would (opens the disk image,
+installs the `.deb`, runs Setup and Uninstall) and starts the installed app.
 
 **What your users need**
 
 - **macOS** 11 or later. Nothing to install.
-- **Windows** 10 or 11 with WebView2 — part of Windows 11, and present on most
+- **Windows** 10 or 11 with WebView2, which is part of Windows 11 and present on most
   Windows 10 machines through Edge.
 - **Linux** with GTK 3 and WebKitGTK 4.1, glibc 2.35 or later (Ubuntu 22.04,
   Debian 12 and newer). The packages pull the libraries in by themselves.
