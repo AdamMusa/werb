@@ -2,12 +2,13 @@
 
 # werb
 
-**Ship your Ruby web app as a native app.**
+**Ship your web app as a native app.**
 
 A cross-platform webview runtime in pure Ruby — half a megabyte, no Electron, no Rust.
 
-Werb takes a Ruby web app — Rails, Sinatra, anything on Rack — and makes it a
-native app for macOS, Windows and Linux. Its runtime is Ruby source compiled
+Werb takes any web app — Rails, Sinatra, Hanami, Django, Laravel, Phoenix,
+Next.js, whatever serves your pages — and makes it a native app for macOS,
+Windows and Linux. Its runtime is Ruby source compiled
 ahead of time by [Spinel](https://github.com/matz/spinel), and it renders with
 the web view each operating system already has.
 
@@ -68,7 +69,7 @@ bundle install
 werb dev
 ```
 
-**An app you already have** — Rails, Sinatra, Hanami, Roda, any Rack app
+**An app you already have** — in any language or framework
 
 ```bash
 bundle add werb
@@ -156,7 +157,7 @@ The harness is [benchmarks/harness.rb](benchmarks/harness.rb).
 | Command | What it does |
 |---|---|
 | `werb new NAME` | Create a new app, ready to run: a small Sinatra app with its `werb.rb`. |
-| `werb init` | Add werb to the app in this folder. Detects Rails, Sinatra and Rack. Options: `--url`, `--name`, `--force`. |
+| `werb init` | Add werb to the app in this folder. Rails, Sinatra and other Ruby frameworks are set up for you; for anything else, add one `app.server` line. Options: `--url`, `--name`, `--force`. |
 | `werb dev` | Start the app on this computer and open it in a desktop window. |
 | `werb preview` | Open the deployed address (`app.url`) in a desktop window, without building. |
 | `werb configure` | Set everything up and get this computer ready to build. `--check` only reports. |
@@ -197,6 +198,21 @@ This computer is ready: `werb dev`, `werb build`, `werb dist`.
 ```
 
 `werb configure --check` prints the report without setting anything up.
+
+### Any language
+
+Werb is written in Ruby, but the app it wraps does not have to be. The
+runtime shows a web address in a native window, so anything that serves
+pages works. Tell `werb dev` how to start yours:
+
+```ruby
+app.server = "python manage.py runserver 127.0.0.1:%{port}"   # Django
+app.server = "php artisan serve --host=127.0.0.1 --port=%{port}"   # Laravel
+app.server = "npm run dev -- --port %{port}"                  # Node
+```
+
+The developer needs Ruby installed to run the `werb` command. The people who
+use the finished app need nothing.
 
 ## Configuration
 

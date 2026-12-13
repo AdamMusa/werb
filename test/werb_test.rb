@@ -295,7 +295,7 @@ class WerbTest < Minitest::Test
         files.each { |name, body| FileUtils.mkdir_p(File.dirname("#{app}/#{name}")) && File.write("#{app}/#{name}", body) }
         Dir.chdir(app) do
           out, = capture_io { Werb::CLI.new.run(%w[init --url https://x.example.com]) }
-          assert_match(/Wrote #{Regexp.escape(path)} for “Blue Whale” \(#{framework} app\)/, out)
+          assert_match(/Wrote #{Regexp.escape(path)} for “Blue Whale” \(#{framework == "Ruby" ? "web" : framework} app\)/, out)
           config = Werb::Config.load(app)
           assert_equal "Blue Whale", config.name
           server ? assert_equal(server, config.server) : assert_nil(config.server)

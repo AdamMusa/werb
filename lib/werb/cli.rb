@@ -6,10 +6,10 @@ require_relative "builder"
 module Werb
   class CLI
     HELP = <<~TEXT
-      werb — ship your Ruby web app as a native app
+      werb — ship your web app as a native app
 
         werb new my_app                           create a new app, ready to run
-        werb init --url https://app.example.com   add werb to the app in this folder (Rails, Sinatra, any Rack app)
+        werb init --url https://app.example.com   add werb to the web app in this folder (any language)
         werb dev                                  open this app in a desktop window, served from this folder
         werb preview                              open the address from werb.rb in a desktop window
         werb build [macos] [windows] [linux]      assemble the app into build/ (default: this system)
@@ -119,9 +119,9 @@ module Werb
       name = options[:name] || Config.guess_name(Dir.pwd)
       icon = Config.existing(Dir.pwd, "public/icon.png") && "public/icon.png"
       File.write(path, config_text(name: name, url: options[:url], icon: icon, server: server, framework: framework))
-      puts "Wrote #{path} for “#{name}” (#{framework} app)."
+      puts "Wrote #{path} for “#{name}” (#{framework == "Ruby" ? "web" : framework} app)."
       puts "Set app.url to your app's address before building." if options[:url].to_s.empty?
-      puts "Set app.server so that `werb dev` can start the app." if framework == "Ruby"
+      puts "Set app.server so that `werb dev` can start the app (any command works: Django, Laravel, Node, …)." if framework == "Ruby"
       puts "No public/icon.png found: set app.icon to give the app an icon." unless icon
     end
 
