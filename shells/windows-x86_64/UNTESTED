@@ -1,0 +1,1 @@
+The Windows shell has been run only under Wine (a Windows stand-in on Linux). Checked there: the window, finding and starting Edge WebView2, the embedded Rails server, and error messages. Not checked: showing a page, because Edge itself does not run under Wine. Try the app on a real Windows 10 or 11 machine before shipping.
