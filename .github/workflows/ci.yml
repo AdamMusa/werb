@@ -80,7 +80,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-22.04, windows-latest]
+        os: [macos-latest, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -92,7 +92,7 @@ jobs:
         run: bundle exec rake bundled:packages
       - uses: actions/upload-artifact@v4
         with:
-          name: bundled-${{ runner.os }}
+          name: bundled-${{ matrix.os }}
           path: bundled-dist/
           retention-days: 7
 
@@ -107,13 +107,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, ubuntu-22.04, windows-latest]
+        os: [macos-latest, macos-15-intel, ubuntu-22.04, ubuntu-22.04-arm, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          name: bundled-${{ runner.os }}
+          name: bundled-${{ matrix.os }}
           path: bundled-dist
       - name: Install a virtual display
         if: runner.os == 'Linux'

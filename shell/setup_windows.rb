@@ -129,10 +129,10 @@ def start_program(command, hidden)
   Win.memset(start, 0, 104)
   WinSetup.set_a(start, 104)
   started = Win.malloc(24)
+  Win.memset(started, 0, 24)
   # 0x08000000 = no console window
-  return nil unless WinSetup.CreateProcessW(nil, wide(command), nil, nil, 0, hidden ? 0x0800_0000 : 0, nil, nil, start, started)
-
-  Win.pointer_at(started) # the new process
+  WinSetup.CreateProcessW(nil, wide(command), nil, nil, 0, hidden ? 0x0800_0000 : 0, nil, nil, start, started)
+  Win.pointer_at(started) # the new process, or nothing if it did not start
 end
 
 # Unpacks a zipped folder into `home`, in place of the one an earlier version

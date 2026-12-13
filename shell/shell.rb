@@ -53,7 +53,7 @@ end
 # Name, icon, splash and window size: from desktop.conf when there is one,
 # otherwise from the app folder itself.
 class Identity
-  attr_reader :name, :url, :icon_path, :width, :height
+  attr_reader :name, :url, :icon_path, :width, :height, :settings
 
   def initialize(base, config_file, default_name)
     @settings = read_settings(config_file)
@@ -70,8 +70,6 @@ class Identity
     @height = (@settings["window.height"] || "760").to_i
     @base = base
   end
-
-  def setting(key) = @settings[key] || ""
 
   def splash_page
     # `splash=off`: an empty page, so the app is requested without waiting.
@@ -97,10 +95,10 @@ class Identity
       "</style>#{icon}<div>#{escape(@settings["splash.text"] || @name)}</div><div class=bar></div>"
   end
 
-  def failure_page(whose)
+  def failure_page
     "<!doctype html><meta charset=utf-8><title>#{escape(@name)}</title>" \
       "<body style=\"font:14px system-ui,sans-serif;margin:48px;max-width:760px;background:#fff;color:#111\">" \
-      "<h2>#{escape(@name)} could not start</h2><p>#{whose} server stopped before it could serve a page.</p>"
+      "<h2>#{escape(@name)} could not start</h2><p>Its server stopped before it could serve a page.</p>"
   end
 end
 
@@ -120,7 +118,7 @@ end
 # travels with it, on a free local port. werb_boot.rb does the rest: it makes
 # the data folder and writes the log there.
 def start_bundled(identity, resources)
-  data = data_folder(identity.setting("identifier"))
+  data = data_folder((identity.settings["identifier"] || ""))
   port = Desktop.free_port
   log = "#{data}/server.log"
   windows = RUBY_PLATFORM.include?("mingw")
@@ -128,7 +126,7 @@ def start_bundled(identity, resources)
   program = windows ? "#{ruby}/bin/rubyw.exe" : "#{ruby}/bin/ruby"
   # RubyGems is left out at first, so that nothing a developer's terminal may
   # have set (a Gemfile, a gem folder) is looked at; werb_boot.rb sets its own.
-  environment = { "RUBYLIB" => "#{ruby}/#{identity.setting("ruby.lib")}#{windows ? ";" : ":"}#{ruby}/#{identity.setting("ruby.arch")}",
+  environment = { "RUBYLIB" => "#{ruby}/#{(identity.settings["ruby.lib"] || "")}#{windows ? ";" : ":"}#{ruby}/#{(identity.settings["ruby.arch"] || "")}",
                   "LD_LIBRARY_PATH" => "#{ruby}/lib", "RUBYOPT" => "--disable-gems -rwerb_watch" }
   server = 0
   if File.exist?(program)
@@ -138,7 +136,7 @@ def start_bundled(identity, resources)
   open_window(identity)
   $server_log_tail = true
   Desktop.stop_with_shell(server, "")
-  failure = identity.failure_page("Its") + "<p>The full log is at <code>#{escape(log)}</code></p>"
+  failure = identity.failure_page + "<p>The full log is at <code>#{escape(log)}</code></p>"
   Desktop.show_when_listening("http://127.0.0.1:#{port}/", port, server, failure, log)
 end
 
@@ -164,7 +162,7 @@ end
 
 if target.nil? && File.exist?(bundled)
   identity = Identity.new(resources, bundled, "Rails")
-  if identity.setting("bundle") == "on"
+  if (identity.settings["bundle"] || "") == "on"
     start_bundled(identity, resources)
   else
     open_window(identity)
@@ -203,6 +201,6 @@ else
   identity = Identity.new(dir, handoff || File.join(dir, "config/desktop.conf"), titleize(File.basename(File.expand_path(dir))))
   open_window(identity)
   Desktop.stop_with_shell(rails, pid_file)
-  Desktop.show_when_listening("http://localhost:#{port}#{start}", port, rails, identity.failure_page("The Rails"), log)
+  Desktop.show_when_listening("http://localhost:#{port}#{start}", port, rails, identity.failure_page, log)
   Desktop.run
 end
