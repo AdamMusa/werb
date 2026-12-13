@@ -307,13 +307,13 @@ class WerbTest < Minitest::Test
 
   def test_configure_reports_readiness
     in_app do
-      out, = capture_io { Werb::CLI.new.run(%w[configure]) }
+      out, = capture_io { Werb::CLI.new.run(%w[configure --check]) }
       assert_match(/#{Werb.platform}\s+ready — shipped with the gem/, out)
       assert_match(/Windows setup\s+ready — made by werb itself/, out)
       assert_match(%r{config/werb\.rb  ready — Blue Whale 1\.0\.0}, out)
       assert_match(/This computer is ready/, out)
       File.write("config/werb.rb", "Werb.configure { |app| app.url = \"https://x.example.com\"; app.version = \"1\" }\n")
-      out, = capture_io { Werb::CLI.new.run(%w[configure]) }
+      out, = capture_io { Werb::CLI.new.run(%w[configure --check]) }
       assert_match(/needs attention — werb\.rb: app\.version must be three numbers/, out)
     end
   end

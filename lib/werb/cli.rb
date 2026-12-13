@@ -14,7 +14,7 @@ module Werb
         werb preview                              open the address from werb.rb in a desktop window
         werb build [macos] [windows] [linux]      assemble the app into build/ (default: this system)
         werb dist  [macos] [windows] [linux]      package it for handing out, into dist/
-        werb configure                            check that this computer is ready to build and package
+        werb configure                            set up Spinel and check this computer is ready (--check: only check)
 
       Packages made by `werb dist` (the first of each line is the default):
 
@@ -212,14 +212,32 @@ module Werb
     # Starts the shell on a folder (embedded) or an address (hosted).
     def open_window(target, *rest) = exec(settings_handoff, Werb.shell, target, *rest)
 
-    # `werb configure`: is this computer ready to build and package? Nothing is
-    # installed or downloaded unless --spinel asks for it.
+    # `werb configure`: sets up Spinel on this computer (under ~/.werb), compiles
+    # the runtime with it, and reports what is ready. The developer installs
+    # nothing by hand. --check only reports.
     def configure(argv)
-      spinel = false
-      OptionParser.new { |parser| parser.on("--spinel", "download Spinel and compile the runtime for this computer") { spinel = true } }.parse!(argv)
-      compile_runtime if spinel
+      check = false
+      OptionParser.new do |parser|
+        parser.on("--check", "only report; download and build nothing") { check = true }
+        parser.on("--spinel") {} # the old name for what is now the default
+      end.parse!(argv)
+      trouble = nil
+      unless check
+        begin
+          compile_runtime
+        rescue Error => e
+          trouble = e.message
+        end
+      end
 
-      puts "werb #{VERSION} on #{Werb.platform}", "", "Runtimes (the compiled program inside every app):"
+      puts "werb #{VERSION} on #{Werb.platform}", "", "Spinel (compiles werb's Ruby runtime to a native program):"
+      spinel = ENV["WERB_SPINEL"] || File.join(Werb.home, "spinel", "spinel")
+      puts "  " + if File.executable?(spinel) then "ready — #{spinel}"
+                  elsif trouble then "not set up — #{trouble}"
+                  else "not set up — run `werb configure`"
+                  end
+      puts "  The runtimes shipped with the gem work without it." unless File.executable?(spinel)
+      puts "", "Runtimes (the compiled program inside every app):"
       PLATFORMS.each do |platform|
         path = Werb.shell_path(platform)
         source = path.start_with?(Werb.shells_dir) ? "shipped with the gem" : "compiled on this computer"
@@ -247,7 +265,7 @@ module Werb
         puts "  no werb.rb here — run `werb init` in your app, or `werb new my_app`"
       end
       ready = File.file?(Werb.shell_path(Werb.platform))
-      puts "", ready ? "This computer is ready: `werb dev`, `werb build`, `werb dist`." : "There is no runtime for #{Werb.platform} yet. `werb configure --spinel` compiles one here."
+      puts "", ready ? "This computer is ready: `werb dev`, `werb build`, `werb dist`." : "There is no runtime for #{Werb.platform} yet, and one could not be compiled here (see Spinel above)."
       exit 1 unless ready
     end
 
@@ -261,25 +279,28 @@ module Werb
     # under ~/.werb. Only needed where the gem ships no runtime, or to work on
     # the runtime itself.
     def compile_runtime
-      raise Error, "Compiling the runtime on Windows is not automated yet; the gem ships a Windows runtime." if Gem.win_platform?
+      raise Error, "setting Spinel up on Windows is not automated yet" if Gem.win_platform?
 
       spinel = ENV["WERB_SPINEL"]
       unless spinel
-        %w[git make cc].each { |name| raise Error, "Compiling the runtime needs #{name} (on macOS: xcode-select --install; on Debian/Ubuntu: apt install build-essential git)." unless tool(name).start_with?("ready") }
+        %w[git make cc].each { |name| raise Error, "it needs #{name} (macOS: xcode-select --install · Debian/Ubuntu: apt install build-essential git)" unless tool(name).start_with?("ready") }
         folder = File.join(Werb.home, "spinel")
-        unless File.directory?(File.join(folder, ".git"))
+        already = File.executable?(File.join(folder, "spinel")) && `git -C "#{folder}" rev-parse HEAD 2>/dev/null`.strip == SPINEL_REVISION
+        unless already || File.directory?(File.join(folder, ".git"))
           FileUtils.mkdir_p(Werb.home)
           run_step "Downloading Spinel", "git", "clone", "--quiet", "https://github.com/matz/spinel.git", folder
         end
-        run_step "Selecting the Spinel revision werb is written against", "git", "-C", folder, "checkout", "--quiet", SPINEL_REVISION
-        run_step "Building Spinel (a few minutes)", "make", "-C", folder, "deps"
-        # Spinel's optional packages do not all build everywhere and are not needed.
-        system("make", "-C", folder, "-k", "-j4", out: File::NULL, err: File::NULL)
+        unless already
+          run_step "Selecting the Spinel revision werb is written against", "git", "-C", folder, "checkout", "--quiet", SPINEL_REVISION
+          run_step "Building Spinel (a few minutes)", "make", "-C", folder, "deps"
+          # Spinel's optional packages do not all build everywhere and are not needed.
+          system("make", "-C", folder, "-k", "-j4", out: File::NULL, err: File::NULL)
+        end
         spinel = File.join(folder, "spinel")
-        raise Error, "Spinel did not build. Run `make -C #{folder}` to see why." unless File.executable?(spinel)
+        raise Error, "Spinel did not build; run `make -C #{folder}` to see why" unless File.executable?(spinel)
       end
       if Werb.platform.start_with?("linux") && !system("pkg-config", "--exists", "gtk+-3.0", "webkit2gtk-4.1", err: File::NULL)
-        raise Error, "Compiling the Linux runtime needs the GTK and WebKitGTK headers (Debian/Ubuntu: apt install pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev)."
+        raise Error, "the Linux runtime needs the GTK and WebKitGTK headers (Debian/Ubuntu: apt install pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev)"
       end
       output = File.join(Werb.home, "shells", Werb.platform, "werb")
       FileUtils.mkdir_p(File.dirname(output))
