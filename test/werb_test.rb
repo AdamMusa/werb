@@ -1,5 +1,8 @@
 require "minitest/autorun"
 require "tmpdir"
+require "open3"
+require "json"
+require "bundler"
 require "fileutils"
 require "zlib"
 require "stringio"
@@ -339,6 +342,270 @@ class WerbTest < Minitest::Test
       start = starts.fetch(platform.split("-").first)
       assert_equal start, File.binread(Werb.shell_path(platform), start.bytesize), platform
       assert_operator File.size(Werb.shell_path(platform)), :<, 700_000, "#{platform} shell grew past 700 KB"
+    end
+  end
+
+  # ── bundled apps (app.bundle) ──
+
+  # A Sinatra-shaped app with a lock file that names no gems, so that it can
+  # be bundled without the network.
+  def in_bundled_app(settings = "app.bundle true\n  app.server = \"ruby server.rb -o 127.0.0.1 -p %{port}\"")
+    Dir.mktmpdir do |dir|
+      dir = File.realpath(dir)
+      { "Gemfile" => "source \"https://rubygems.org\"\n",
+        "Gemfile.lock" => "GEM\n  remote: https://rubygems.org/\n  specs:\n\nPLATFORMS\n  ruby\n\nDEPENDENCIES\n\nBUNDLED WITH\n   #{Bundler::VERSION}\n",
+        "config.ru" => "run ->(env) { [200, {}, [\"hello\"]] }\n", "server.rb" => "puts \"serving\"\n",
+        "views/index.erb" => "<h1>Hello</h1>\n", "public/icon.png" => PNG,
+        "werb.rb" => "Werb.configure do |app|\n  app.name = \"Sea Otter\"\n  #{settings}\nend\n",
+        # what must stay out of the package
+        ".git/HEAD" => "ref\n", ".env" => "SECRET=1\n", ".env.production" => "SECRET=2\n", "log/development.log" => "log\n",
+        "tmp/pids/server.pid" => "1\n", "node_modules/left-pad/index.js" => "x\n", "test/app_test.rb" => "\n", "spec/app_spec.rb" => "\n",
+        "build/old/app" => "x\n", "dist/old.deb" => "x\n", "storage/development.sqlite3" => "db\n", "db/notes.sqlite3" => "db\n",
+        "db/notes.sqlite3-wal" => "db\n", "config/master.key" => "key\n", "vendor/bundle/ruby/gem.rb" => "\n", "docs/manual.md" => "\n",
+        "art/logo.psd" => "x\n", ".DS_Store" => "x\n",
+        # and what must not be mistaken for it
+        "app/models/log.rb" => "\n", "lib/test/helper.rb" => "\n", "vendor/assets/app.css" => "\n", "config/credentials.yml.enc" => "x\n",
+        "db/schema.rb" => "\n" }.each do |name, body|
+        FileUtils.mkdir_p(File.dirname("#{dir}/#{name}"))
+        File.binwrite("#{dir}/#{name}", body)
+      end
+      Dir.chdir(dir) { yield dir }
+    end
+  end
+
+  def test_bundle_is_one_setting_and_hosted_apps_are_untouched
+    in_bundled_app do |dir|
+      config = Werb::Config.load(dir)
+      assert config.bundled?
+      assert config.validate!, "a bundled app needs no address"
+      assert_nil config.url
+      assert_equal "ruby server.rb -o 127.0.0.1 -p %{port}", config.bundle_server
+      assert_nil config.setup
+      assert_equal %w[development test], config.bundle_without
+    end
+    in_bundled_app("app.bundle ignore: [\"docs\", \"*.psd\"], without: [:development, :test, :staging]\n  app.setup = \"ruby setup.rb\"") do |dir|
+      config = Werb::Config.load(dir)
+      assert_equal "bundle exec rackup -o 127.0.0.1 -p %{port}", config.bundle_server, "a rack app starts with rackup unless app.server says otherwise"
+      assert_equal "ruby setup.rb", config.setup
+      assert_equal %w[development test staging], config.bundle_without
+      assert_includes config.bundle_ignore, "*.psd"
+      assert config.validate!
+    end
+    in_app do |dir|
+      config = Werb::Config.load(dir)
+      refute config.bundled?
+      # The settings file of a hosted app is what it always was: nothing of bundling reaches it.
+      assert_equal "url=https://app.example.com\nicon=icon.png\nwindow.width=1000\nwindow.height=700\nsplash.background=#000000\nsplash.text=Starting\nname=Blue Whale\n",
+                   File.read("#{builder(dir, "linux-x86_64").build[:app]}/desktop.conf")
+      assert_equal %w[blue-whale blue-whale.desktop desktop.conf icon.png], Dir.children("build/linux-x86_64/blue-whale").sort
+    end
+  end
+
+  def test_rails_and_rack_apps_are_detected_for_bundling
+    in_app do |dir|
+      File.write("config/werb.rb", "Werb.configure { |app| app.bundle true }\n")
+      File.write("Gemfile", "")
+      File.write("Gemfile.lock", "")
+      config = Werb::Config.load(dir)
+      assert_equal "bin/rails server -b 127.0.0.1 -p %{port}", config.bundle_server
+      assert_nil config.setup, "no database, nothing to prepare"
+      File.write("config/database.yml", "production:\n  adapter: sqlite3\n  database: storage/production.sqlite3\n")
+      assert_equal "bin/rails db:prepare", config.setup
+      error = assert_raises(Werb::Error) { config.validate! }
+      assert_match(%r{config/database\.yml must keep the production database in the user's data folder.*WERB_DATA}m, error.message)
+      File.write("config/database.yml", "production:\n  adapter: sqlite3\n  database: <%= File.join(ENV.fetch(\"WERB_DATA\", \"storage\"), \"production.sqlite3\") %>\n")
+      assert config.validate!
+      FileUtils.mkdir_p("config/environments")
+      File.write("config/environments/production.rb", "Rails.application.configure do\n  config.force_ssl = true\nend\n")
+      error = assert_raises(Werb::Error) { config.validate! }
+      assert_match(/force_ssl or assume_ssl.*config\.force_ssl = ENV\["WERB_DATA"\]\.nil\?/m, error.message)
+      File.write("config/environments/production.rb", "Rails.application.configure do\n  # config.force_ssl = true\n  config.force_ssl = ENV[\"WERB_DATA\"].nil?\nend\n")
+      assert config.validate!
+      File.write("config/werb.rb", "Werb.configure { |app| app.bundle true; app.setup = false }\n")
+      assert_nil Werb::Config.load(dir).setup, "app.setup = false turns the Rails default off"
+    end
+    Dir.mktmpdir do |dir|
+      File.write("#{dir}/werb.rb", "Werb.configure { |app| app.bundle true }\n")
+      File.write("#{dir}/config.ru", "")
+      File.write("#{dir}/Gemfile.lock", "GEM\n  specs:\n    puma (6.4.0)\n    sinatra (4.0.0)\n")
+      assert_equal "bundle exec puma -b tcp://127.0.0.1:%{port}", Werb::Config.load(dir).bundle_server
+      File.write("#{dir}/Gemfile.lock", "GEM\n  specs:\n    puma (6.4.0)\n    rackup (2.1.0)\n")
+      assert_equal "bundle exec rackup -o 127.0.0.1 -p %{port}", Werb::Config.load(dir).bundle_server
+    end
+  end
+
+  def test_mistakes_in_a_bundled_app_are_named
+    in_bundled_app do |dir|
+      set = ->(body) { File.write("#{dir}/werb.rb", "Werb.configure do |app|\n  app.name = \"Sea Otter\"\n#{body}\nend\n") && Werb::Config.load(dir) }
+      { "  app.bundle true\n  app.server = \"ruby server.rb\"" => /app\.server must say where the port goes, as %\{port\}/,
+        "  app.bundle true\n  app.server = \"ruby server.rb -p %{port}\"" => /app\.server must listen on 127\.0\.0\.1 only/,
+        "  app.bundle true\n  app.server = \"ruby server.rb -o 0.0.0.0 -p %{port}\"" => /app\.server must listen on 127\.0\.0\.1 only/,
+        "  app.bundle true\n  app.server = \"ruby a.rb -o 127.0.0.1 -p %{port}\\nruby b.rb\"" => /app\.server must be one line/,
+        "  app.bundle true\n  app.setup = \"\"" => /app\.setup must be one line of text/,
+        "  app.bundle true\n  app.setup = 5" => /app\.setup must be one line of text/,
+        "  app.bundle ignore: \"docs\"" => /app\.bundle ignore: must be a list of names/,
+        "  app.bundle without: [\"\"]" => /app\.bundle without: must be a list of names/,
+        "  app.bundle compress: true" => /app\.bundle does not know "compress"/,
+        "  app.url = \"https://x.example.com\"\n  app.setup = \"ruby setup.rb\"" => /app\.setup only applies to a bundled app/ }.each do |body, message|
+        error = assert_raises(Werb::Error, body) { set.call(body).validate! }
+        assert_match(message, error.message)
+        assert_match(/\Awerb\.rb: /, error.message)
+      end
+      File.delete("config.ru")
+      error = assert_raises(Werb::Error) { set.call("  app.bundle true").validate! }
+      assert_match(/\Awerb\.rb: app\.bundle needs app\.server/, error.message)
+      File.delete("Gemfile.lock")
+      error = assert_raises(Werb::Error) { set.call("  app.bundle true\n  app.server = \"ruby server.rb -o 127.0.0.1 -p %{port}\"").validate! }
+      assert_match(/\Awerb\.rb: app\.bundle needs a Gemfile and a Gemfile\.lock/, error.message)
+    end
+  end
+
+  def test_what_stays_out_of_a_bundled_app
+    config = Werb::Config.new(".", "bundle" => { "ignore" => ["docs", "*.psd", "/private/"] })
+    %w[.git/HEAD .github/workflows/ci.yml log/production.log tmp/cache/x node_modules/a/b.js app/javascript/node_modules/a.js
+       test/app_test.rb spec/app_spec.rb build/macos-arm64/x dist/app.dmg storage/production.sqlite3 db/development.sqlite3
+       db/development.sqlite3-shm vendor/bundle/ruby/x config/master.key config/credentials/production.key .env .env.local
+       .bundle/config coverage/index.html .DS_Store app/.DS_Store docs/manual.md art/logo.psd private/notes.txt].each do |path|
+      assert config.bundle_ignores?(path), "#{path} should stay out"
+    end
+    %w[app/models/log.rb app/views/test/show.erb lib/build/tool.rb lib/tmp.rb vendor/assets/app.css config/credentials.yml.enc
+       config/credentials/production.yml.enc db/schema.rb db/migrate/1_create_notes.rb public/assets/app.css app/private/x.rb
+       Gemfile.lock config.ru environment.rb].each do |path|
+      refute config.bundle_ignores?(path), "#{path} should go in"
+    end
+    refute Werb::Config.new(".", "bundle" => {}).bundle_ignores?("docs/manual.md"), "only the app's own list names docs"
+  end
+
+  def test_the_data_folder_is_the_users_own_on_each_system
+    id = "com.example.seaotter"
+    assert_equal "/Users/ada/Library/Application Support/#{id}", Werb::Config.data_folder(id, "macos-arm64", "HOME" => "/Users/ada")
+    assert_equal "/home/ada/.local/share/#{id}", Werb::Config.data_folder(id, "linux-x86_64", "HOME" => "/home/ada")
+    assert_equal "/home/ada/.local/share/#{id}", Werb::Config.data_folder(id, "linux-arm64", "HOME" => "/home/ada", "XDG_DATA_HOME" => "")
+    assert_equal "/data/ada/#{id}", Werb::Config.data_folder(id, "linux-x86_64", "HOME" => "/home/ada", "XDG_DATA_HOME" => "/data/ada")
+    assert_equal "C:/Users/ada/AppData/Local/#{id}", Werb::Config.data_folder(id, "windows-x86_64", "LOCALAPPDATA" => "C:\\Users\\ada\\AppData\\Local")
+    # The runtime works the same folders out by itself, and never one inside the app.
+    shell = File.read("#{ROOT}/shell/shell.rb")
+    ["Library/Application Support/\#{identifier}", "XDG_DATA_HOME", ".local/share", "LOCALAPPDATA"].each { assert_includes shell, _1 }
+  end
+
+  def test_a_bundled_app_is_built_on_the_system_it_is_for
+    in_bundled_app do |dir|
+      other = (Werb::PLATFORMS - [Werb.platform]).find { File.file?(Werb.shell_path(_1)) }
+      error = assert_raises(Werb::Error) { builder(dir, other).build }
+      assert_match(/A bundled app carries the Ruby and the compiled gems of the computer that builds it, so #{other} is built on #{other}/, error.message)
+      refute File.exist?("build/#{other}"), "nothing is assembled for another system"
+    end
+  end
+
+  def test_a_bundled_app_holds_the_app_its_ruby_and_what_starts_them
+    skip "no runtime for #{Werb.platform} in this checkout" unless File.file?(Werb.shell_path(Werb.platform))
+    in_bundled_app("app.bundle ignore: [\"docs\", \"*.psd\"]\n  app.server = \"ruby server.rb -o 127.0.0.1 -p %{port}\"\n  app.setup = \"ruby setup.rb\"\n  app.version = \"1.2.0\"") do |dir|
+      result = builder(dir, Werb.platform).build
+      root = Werb.platform.start_with?("macos") ? "#{result[:app]}/Contents/Resources" : result[:app]
+      conf = File.read("#{root}/desktop.conf").lines(chomp: true).to_h { _1.split("=", 2) }
+      version, arch = RbConfig::CONFIG.values_at("ruby_version", "arch")
+      assert_equal({ "name" => "Sea Otter", "icon" => "icon.png", "bundle" => "on", "identifier" => "com.example.seaotter", "version" => "1.2.0",
+                     "server" => "ruby server.rb -o 127.0.0.1 -p %{port}", "setup" => "ruby setup.rb", "bundle.without" => "development:test",
+                     "ruby.lib" => "lib/ruby/#{version}", "ruby.arch" => "lib/ruby/#{version}/#{arch}" }, conf)
+      refute conf.key?("url")
+
+      # the app's files, without what the ignore list names
+      inside = Dir.glob("**/*", File::FNM_DOTMATCH, base: "#{root}/app").select { File.file?("#{root}/app/#{_1}") }.reject { _1.start_with?("vendor/bundle/") }.sort
+      assert_equal %w[Gemfile Gemfile.lock app/models/log.rb config.ru config/credentials.yml.enc db/schema.rb lib/test/helper.rb log/.keep public/icon.png server.rb
+                      tmp/cache/.keep tmp/pids/.keep tmp/sockets/.keep vendor/assets/app.css views/index.erb werb.rb].sort, inside
+      assert File.directory?("#{root}/app/vendor/bundle"), "the gems go in a vendor/bundle folder inside the app"
+      assert File.exist?("#{dir}/build/#{Werb.platform}/.gems"), "gems are installed in the build folder, not on this computer"
+
+      # Ruby, laid out as it lays itself out, and what starts the server
+      windows = Gem.win_platform?
+      ruby = "#{root}/ruby/bin/#{windows ? "ruby.exe" : "ruby"}"
+      assert File.file?(ruby)
+      assert File.file?("#{root}/ruby/bin/rubyw.exe") if windows
+      assert File.file?("#{root}/ruby/lib/ruby/#{version}/rubygems.rb")
+      assert File.file?("#{root}/ruby/lib/ruby/#{version}/#{arch}/rbconfig.rb")
+      assert File.file?("#{root}/ruby/lib/ruby/#{version}/werb_watch.rb")
+      refute_empty Dir["#{root}/ruby/lib/ruby/gems/#{version}/specifications/default/bundler-*.gemspec"]
+      assert_equal File.read("#{ROOT}/lib/werb/bundle/boot.rb"), File.read("#{root}/werb_boot.rb")
+      assert_match(/\A# Left empty by werb/, File.read("#{root}/ruby/lib/ruby/#{version}/rubygems/defaults/operating_system.rb")) unless windows
+
+      # That Ruby runs from where it now is, with nothing of this computer's Ruby in its environment.
+      env = { "RUBYLIB" => [conf["ruby.lib"], conf["ruby.arch"]].map { "#{root}/ruby/#{_1}" }.join(File::PATH_SEPARATOR), "LD_LIBRARY_PATH" => "#{root}/ruby/lib",
+              "RUBYOPT" => "-rwerb_watch" }
+      env = windows ? ENV.to_h.reject { |key, _| key.match?(/\A(RUBY|GEM_|BUNDLE)/i) }.merge(env, "PATH" => "#{ENV["SystemRoot"]}\\System32") : env.merge("HOME" => Dir.home, "PATH" => "/usr/bin:/bin")
+      out, status = Open3.capture2e(env, ruby, "-e", "require 'json'; require 'openssl'; require 'psych'; require 'bundler'; print [RbConfig::CONFIG['prefix'], Gem.default_dir, $LOAD_PATH.grep_v(/\\A\#{Regexp.escape(RbConfig::CONFIG['prefix'])}/i)].to_json", unsetenv_others: true)
+      assert status.success?, out
+      prefix, gems, foreign = JSON.parse(out)
+      assert_equal File.realpath("#{root}/ruby").downcase, File.realpath(prefix).downcase, "Ruby finds itself inside the app"
+      assert_equal File.realpath("#{root}/ruby/lib/ruby/gems/#{version}").downcase, File.realpath(gems).downcase
+      assert_empty foreign, "nothing outside the app is on its load path"
+
+      if Werb.platform.start_with?("macos")
+        binaries = Dir.glob("#{root}/ruby/**/*").select { File.file?(_1) && Werb::Bundle::MACH_O.include?(File.binread(_1, 4)) }
+        assert_operator binaries.size, :>, 20
+        assert_empty Werb::Bundle.outside_macos(binaries), "every program and library loads only from the app and from macOS"
+        assert system("codesign", "--verify", "--deep", "--strict", result[:app], err: File::NULL), "the app's signature verifies, nested programs included"
+      elsif Werb.platform.start_with?("linux")
+        loads = Werb::Bundle.linux_loads(ruby, "#{root}/ruby/lib")
+        refute_empty loads
+        loads.each { |name, path| assert name.match?(Werb::Bundle::LINUX_SYSTEM) || path.to_s.start_with?("#{root}/ruby/lib/"), "#{name} is loaded from #{path}" }
+      end
+    end
+  end
+
+  # werb_boot.rb, run as the runtime runs it: first start, same version again, a newer version, a setup that fails.
+  def test_first_run_upgrades_and_the_environment_the_server_gets
+    skip "starts programs the Unix way" if Gem.win_platform?
+    Dir.mktmpdir do |dir|
+      dir = File.realpath(dir)
+      root, data = "#{dir}/Sea Otter.app/Resources", "#{dir}/Application Support/com.example.seaotter"
+      FileUtils.mkdir_p(["#{root}/app/bin", "#{root}/ruby/bin", "#{root}/lib"])
+      File.symlink(RbConfig.ruby, "#{root}/ruby/bin/ruby")
+      FileUtils.cp("#{ROOT}/lib/werb/bundle/boot.rb", "#{root}/werb_boot.rb")
+      File.write("#{root}/lib/werb_watch.rb", "") # the real one keeps Ruby to the app's own library, which this test has none of
+      File.write("#{root}/app/server.rb", "File.write(File.join(ENV['WERB_DATA'], 'served.txt'), [ARGV.join(' '), Dir.pwd, *ENV.to_h.slice('RAILS_ENV', 'RACK_ENV', 'APP_ENV', 'PORT', 'RAILS_SERVE_STATIC_FILES', 'SECRET_KEY_BASE', 'BUNDLE_GEMFILE', 'BUNDLE_PATH', 'BUNDLE_WITHOUT', 'BUNDLE_FROZEN', 'WERB_VERSION', 'WERB_ROOT', 'WERB_DATA', 'WERB_PORT', 'WERB_SHELL_PID', 'GEM_HOME', 'GEM_PATH', 'BUNDLER_SETUP', 'RUBYOPT').map { |k, v| \"\#{k}=\#{v}\" }].join(\"\\n\"))\n")
+      File.write("#{root}/app/bin/prepare", "#!/usr/bin/env ruby\nexit 1 if ENV['WERB_VERSION'] == '9.9.9'\nFile.write(File.join(ENV['WERB_DATA'], 'setups.txt'), \"\#{ENV['WERB_VERSION']} after \#{ENV['WERB_PREVIOUS_VERSION']}\\n\", mode: 'a')\n")
+      start = lambda do |version|
+        File.write("#{root}/desktop.conf", Werb.conf("name" => "Sea Otter", "bundle" => "on", "version" => version, "server" => "ruby server.rb --port %{port}", "setup" => "bin/prepare", "bundle.without" => "development:test"))
+        FileUtils.rm_f("#{data}/served.txt")
+        # as the runtime starts it, from a terminal where a developer's Bundler is at work
+        env = { "RUBYLIB" => "#{root}/lib", "RUBYOPT" => "--disable-gems -rwerb_watch", "WERB_ROOT" => "/somewhere/else",
+                "GEM_HOME" => "/the/developers/gems", "BUNDLE_GEMFILE" => "/the/developers/Gemfile", "BUNDLER_SETUP" => "/the/developers/bundler/setup" }
+        system(env, RbConfig.ruby, "#{root}/werb_boot.rb", data, "4321", Process.pid.to_s, chdir: dir, out: File::NULL, err: ENV["WERB_TEST_TRACE"] ? $stderr : File::NULL)
+      end
+
+      assert start.call("1.0.0")
+      served = File.read("#{data}/served.txt").lines(chomp: true)
+      assert_equal "--port 4321", served[0]
+      assert_equal "#{root}/app", served[1], "the server runs in the app's folder"
+      env = served.drop(2).to_h { _1.split("=", 2) }
+      assert_equal({ "RAILS_ENV" => "production", "RACK_ENV" => "production", "APP_ENV" => "production", "PORT" => "4321", "RAILS_SERVE_STATIC_FILES" => "1",
+                     "BUNDLE_GEMFILE" => "#{root}/app/Gemfile", "BUNDLE_PATH" => "#{root}/app/vendor/bundle", "BUNDLE_WITHOUT" => "development:test",
+                     "BUNDLE_FROZEN" => "true", "WERB_VERSION" => "1.0.0", "WERB_ROOT" => root, "WERB_DATA" => data, "WERB_PORT" => "4321",
+                     "WERB_SHELL_PID" => Process.pid.to_s, "RUBYOPT" => "-rwerb_watch",
+                     "GEM_HOME" => "#{root}/app/vendor/bundle/ruby/#{RbConfig::CONFIG["ruby_version"]}", "GEM_PATH" => "#{root}/app/vendor/bundle/ruby/#{RbConfig::CONFIG["ruby_version"]}" }, env.except("SECRET_KEY_BASE"))
+      refute env.key?("BUNDLER_SETUP"), "the developer's Ruby settings do not leak in"
+      secret = env["SECRET_KEY_BASE"]
+      assert_match(/\A\h{128}\z/, secret)
+      assert_equal secret, File.read("#{data}/secret_key_base")
+      assert_equal 0o600, File.stat("#{data}/secret_key_base").mode & 0o777
+      assert_equal "1.0.0", File.read("#{data}/version")
+      assert_equal "1.0.0 after \n", File.read("#{data}/setups.txt")
+      assert_includes File.read("#{data}/server.log"), "werb: setting up 1.0.0: bin/prepare"
+      File.write("#{data}/notes.sqlite3", "the user's data")
+
+      assert start.call("1.0.0")
+      assert_equal "1.0.0 after \n", File.read("#{data}/setups.txt"), "the same version is not set up twice"
+      assert_includes File.read("#{data}/served.txt"), "SECRET_KEY_BASE=#{secret}", "the secret is made once"
+
+      assert start.call("1.1.0")
+      assert_equal "1.0.0 after \n1.1.0 after 1.0.0\n", File.read("#{data}/setups.txt"), "a new version is set up, and told the one before"
+      assert_equal "1.1.0", File.read("#{data}/version")
+      assert_equal "the user's data", File.read("#{data}/notes.sqlite3"), "what the user has survives a new version"
+
+      refute start.call("9.9.9"), "a setup that fails stops the start"
+      refute File.exist?("#{data}/served.txt"), "the server is not started on a half-prepared database"
+      assert_equal "1.1.0", File.read("#{data}/version"), "and the setup runs again next time"
+      assert_includes File.read("#{data}/server.log"), "the setup command failed"
     end
   end
 

@@ -1,10 +1,13 @@
 # Starts the server of a bundled app. This file travels inside the app as
 # werb_boot.rb and is run by the Ruby that travels with it, never by the
-# developer's. The runtime (shell/shell.rb) starts it with:
+# developer's. The runtime (shell/shell.rb) starts it without RubyGems, with
+# werb_watch loaded, as:
 #
-#   WERB_ROOT   the folder holding desktop.conf, app/ and ruby/
-#   WERB_DATA   the user's own folder for this app: database, log, secret
-#   WERB_PORT   the free local port the window will ask for
+#   ruby werb_boot.rb DATA PORT SHELL
+#
+#   DATA    the user's own folder for this app: database, log, secret
+#   PORT    the free local port the window will ask for
+#   SHELL   the process showing the window, which the server must not outlive
 #
 # It makes the data folder, sets a production environment, runs the setup
 # command when the installed version has changed, and then becomes the server.
@@ -13,11 +16,15 @@ require "fileutils"
 require "shellwords"
 require "securerandom"
 
-root, data, port = ENV.fetch("WERB_ROOT"), ENV.fetch("WERB_DATA"), ENV.fetch("WERB_PORT")
+root = __dir__ # desktop.conf, app/ and ruby/ are beside this file
+data, port, shell = ARGV
+abort "usage: ruby werb_boot.rb DATA PORT SHELL" unless port
+ENV["WERB_SHELL_PID"] = shell.to_s
 # Everything the server prints goes to a log in the data folder; each start begins it anew.
 FileUtils.mkdir_p(data)
-$stderr.reopen(File.join(data, "server.log"), "w")
-$stdout.reopen($stderr)
+log = File.open(File.join(data, "server.log"), "w") # opened this way, Windows lets others read it meanwhile
+$stderr.reopen(log)
+$stdout.reopen(log)
 $stdout.sync = $stderr.sync = true
 
 settings = {}
@@ -41,6 +48,7 @@ end
 pid_file = File.join(data, "tmp/pids/server.pid")
 File.delete(pid_file) if File.exist?(pid_file)
 
+gems = File.join(app, "vendor/bundle", RUBY_ENGINE, RbConfig::CONFIG["ruby_version"])
 # Nothing of the Ruby setup of whoever starts the app may leak in.
 ENV.keys.each { |key| ENV.delete(key) if key.start_with?("BUNDLE_", "BUNDLER_", "GEM_") || key == "RUBYOPT" }
 ENV.update(
@@ -52,12 +60,14 @@ ENV.update(
   "BUNDLE_GEMFILE" => File.join(app, "Gemfile"), "BUNDLE_PATH" => File.join(app, "vendor/bundle"),
   "BUNDLE_WITHOUT" => settings["bundle.without"].to_s, "BUNDLE_FROZEN" => "true",
   "BUNDLE_VERSION" => "system", "BUNDLE_APP_CONFIG" => File.join(data, "tmp/bundle"),
+  # for a script run without Bundler ("ruby setup.rb"): the app's gems are the only gems there are
+  "GEM_HOME" => gems, "GEM_PATH" => gems,
   # werb_watch.rb sits in the bundled Ruby's library: every Ruby process of
   # the app stops when the window's process is gone.
   "RUBYOPT" => "-rwerb_watch",
   # the commands of the app's gems (rackup, puma, rake), then Ruby's own
-  "PATH" => [File.join(app, "vendor/bundle/ruby", RbConfig::CONFIG["ruby_version"], "bin"), bin, ENV["PATH"]].compact.join(File::PATH_SEPARATOR),
-  "WERB_VERSION" => version
+  "PATH" => [File.join(gems, "bin"), bin, ENV["PATH"]].compact.join(File::PATH_SEPARATOR),
+  "WERB_ROOT" => root, "WERB_DATA" => data, "WERB_PORT" => port, "WERB_VERSION" => version
 )
 
 # The command as the bundled Ruby runs it. There is no `bundle` or `ruby`

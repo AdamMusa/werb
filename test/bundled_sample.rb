@@ -57,7 +57,10 @@ module BundledSample
       # What is stored, as plain text, for checks from outside the window.
       get "/notes.txt" do
         content_type "text/plain"
-        lines = ["visits=\#{DB.get_first_value("select count(*) from visits")}", "ruby=\#{RbConfig.ruby}", "env=\#{settings.environment}"]
+        root = ENV["WERB_ROOT"].to_s.downcase
+        outside = $LOADED_FEATURES.select { File.absolute_path?(_1) && !_1.downcase.start_with?(root) }
+        lines = ["visits=\#{DB.get_first_value("select count(*) from visits")}", "ruby=\#{RbConfig.ruby}", "env=\#{settings.environment}",
+                 "loaded_from_outside_the_app=\#{outside.size} \#{outside.first(3).join(" ")}"]
         (lines + DB.execute("select title from notes order by id").flatten.map { "note=\#{_1}" }).join("\\n") + "\\n"
       end
     TEXT
@@ -87,7 +90,7 @@ module BundledSample
 
         app.bundle true
         app.server = "bundle exec rackup -o 127.0.0.1 -p %{port}"
-        app.setup = "ruby setup.rb"
+        app.setup = "bundle exec ruby setup.rb"
       end
     TEXT
     # None of these may reach the package.

@@ -126,12 +126,14 @@ def start_bundled(identity, resources)
   windows = RUBY_PLATFORM.include?("mingw")
   ruby = "#{resources}/ruby"
   program = windows ? "#{ruby}/bin/rubyw.exe" : "#{ruby}/bin/ruby"
-  environment = { "WERB_ROOT" => resources, "WERB_DATA" => data, "WERB_PORT" => port.to_s, "WERB_SHELL_PID" => Process.pid.to_s,
-                  "RUBYLIB" => "#{ruby}/#{identity.setting("ruby.lib")}#{windows ? ";" : ":"}#{ruby}/#{identity.setting("ruby.arch")}",
-                  "LD_LIBRARY_PATH" => "#{ruby}/lib" }
+  # RubyGems is left out at first, so that nothing a developer's terminal may
+  # have set (a Gemfile, a gem folder) is looked at; werb_boot.rb sets its own.
+  environment = { "RUBYLIB" => "#{ruby}/#{identity.setting("ruby.lib")}#{windows ? ";" : ":"}#{ruby}/#{identity.setting("ruby.arch")}",
+                  "LD_LIBRARY_PATH" => "#{ruby}/lib", "RUBYOPT" => "--disable-gems -rwerb_watch" }
   server = 0
   if File.exist?(program)
-    server = Process.spawn(environment, program, "#{resources}/werb_boot.rb", chdir: "#{resources}/app", out: File::NULL, err: File::NULL)
+    server = Process.spawn(environment, program, "#{resources}/werb_boot.rb", data, port.to_s, Process.pid.to_s,
+                           chdir: "#{resources}/app", out: File::NULL, err: File::NULL)
   end
   open_window(identity)
   $server_log_tail = true

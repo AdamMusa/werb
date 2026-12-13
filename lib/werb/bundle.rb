@@ -152,10 +152,12 @@ module Werb
       File.write(File.join(bin, "bundle"), "#!/usr/bin/env ruby\nrequire \"rubygems\"\nload Gem.bin_path(\"bundler\", \"bundle\")\n")
 
       library = File.join(@ruby, library_folders[0])
-      Bundle.copy_tree(config["rubylibdir"], library) do |relative, _|
-        # Settings of the developer's own installation (Homebrew's, a distribution's) do not apply elsewhere.
-        (!windows? && relative == "rubygems/defaults/operating_system.rb") || relative.end_with?(".a", ".o")
-      end
+      Bundle.copy_tree(config["rubylibdir"], library) { |relative, _| relative.end_with?(".a", ".o") }
+      # RubyGems settings of the developer's own installation (Homebrew's, a
+      # distribution's) name its folders, which do not exist elsewhere. An
+      # empty file stands in, so that the bundled Ruby looks for no other.
+      # (Ruby for Windows needs its own: it is written to run from any folder.)
+      File.write(File.join(library, "rubygems/defaults/operating_system.rb"), "# Left empty by werb: this Ruby lives inside an app.\n") unless windows?
       architecture = File.join(@ruby, library_folders[1])
       Bundle.copy_tree(config["archdir"], architecture) { |relative, _| relative.end_with?(".a", ".o") } unless File.file?(File.join(architecture, "rbconfig.rb"))
       # Ruby for Windows keeps a part of itself in site_ruby.

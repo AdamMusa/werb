@@ -51,6 +51,13 @@ data = if WINDOWS then File.join(ENV.fetch("LOCALAPPDATA").tr("\\", "/"), identi
        end
 log = File.join(data, "server.log")
 
+# A file's text, or "" while it cannot be read (not there yet, or being written).
+def text(path)
+  File.read(path)
+rescue SystemCallError
+  ""
+end
+
 def check(what, passed, detail = nil)
   puts "#{passed ? "ok  " : "FAIL"}  #{what}#{"  (#{detail})" if detail}"
   return if passed
@@ -100,12 +107,12 @@ environment = if WINDOWS
 environment = environment.merge("WERB_DEBUG" => "1", "WERB_QUIT_AFTER" => (options[:kill] ? 600 : options[:seconds]).to_s)
 trace = File.join(Dir.pwd, "bundled-check-shell.log")
 File.write(trace, "")
-earlier = File.exist?(log) ? File.read(log) : nil # the log of the run before this one
+earlier = text(log) # the log of the run before this one
 shell = Process.spawn(environment, [program, program], unsetenv_others: true, err: trace, out: File::NULL)
 server = port = nil
 begin
-  line = wait_for(60) { File.exist?(log) && File.read(log) != earlier && File.read(log)[/^werb: .* on port \d+.*$/] }
-  check "the app started its own server", line, line || (File.exist?(log) ? File.read(log) : "no log at #{log}")
+  line = wait_for(60) { text(log) != earlier && text(log)[/^werb: .* on port \d+.*$/] }
+  check "the app started its own server", line, line || (File.exist?(log) ? text(log) : "no log at #{log}")
   port = line[/on port (\d+)/, 1].to_i
   http = lambda do |request|
     Net::HTTP.start("127.0.0.1", port, open_timeout: 5, read_timeout: 30) { |connection| connection.request(request) }
@@ -119,9 +126,9 @@ begin
       false
     end
   end
-  check "the server answers on 127.0.0.1:#{port}", up, up ? nil : File.read(log).lines.last(30).join
-  shown = wait_for(60) { File.read(trace).include?("first page shown") }
-  check "the page appeared in the window", shown, File.read(trace).lines.last(6).join.strip
+  check "the server answers on 127.0.0.1:#{port}", up, up ? nil : text(log).lines.last(30).join
+  shown = wait_for(60) { text(trace).include?("first page shown") }
+  check "the page appeared in the window", shown, text(trace).lines.last(6).join.strip
 
   unless WINDOWS
     # The server is the child of the app's program, and it is the Ruby inside the app.
@@ -170,6 +177,9 @@ begin
     check "the record #{options[:note].inspect} is listed", list.call.include?(options[:note])
   end
   puts list.call.lines.map { |entry| "      #{entry}" }.join
+  # The sample app reports the Ruby files it has loaded from anywhere but the app itself.
+  outside = list.call[/^loaded_from_outside_the_app=(.*)$/, 1]
+  check "every Ruby file the server has loaded is inside the app", outside.to_i == 0, outside if outside
   if options[:setups]
     recorded = File.exist?(File.join(data, "setups.txt")) ? File.read(File.join(data, "setups.txt")).lines.map { |entry| entry.split.first } : []
     check "the setup command ran for #{options[:setups].join(", ")} and only then", recorded == options[:setups], recorded.join(",")
@@ -188,8 +198,8 @@ begin
   puts "Bundled app: OK"
 rescue RuntimeError => e
   warn e.message
-  puts "---- the app's trace ----", File.read(trace) if File.exist?(trace)
-  puts "---- #{log} ----", File.read(log).lines.last(60).join if File.exist?(log)
+  puts "---- the app's trace ----", text(trace)
+  puts "---- #{log} ----", text(log).lines.last(60).join
   exit 1
 ensure
   # Only what this check started is ever stopped.
