@@ -16,7 +16,7 @@ module Werb
          when /mswin|mingw/ then "windows"
          else RbConfig::CONFIG["host_os"]
          end
-    cpu = RbConfig::CONFIG["host_cpu"].sub(/\Aaarch64\z/, "arm64").sub(/\Aamd64\z/, "x86_64")
+    cpu = RbConfig::CONFIG["host_cpu"].sub(/\Aaarch64\z/, "arm64").sub(/\A(amd64|x64)\z/, "x86_64")
     "#{os}-#{cpu}"
   end
 
