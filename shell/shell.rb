@@ -6,6 +6,10 @@
 #   shell path/to/app [start-path]   embedded: run the Rails app on this computer
 #   shell                            packaged: read desktop.conf beside the program
 #
+# A packaged app is hosted (desktop.conf names an address) or bundled
+# (`bundle=on`: the web app, its Ruby and its gems sit beside the program,
+# and the shell starts that server on this computer).
+#
 # Settings arrive as `key=value` lines (desktop.conf), written by the gem from
 # the developer's config/werb.rb:
 #
@@ -67,6 +71,8 @@ class Identity
     @base = base
   end
 
+  def setting(key) = @settings[key] || ""
+
   def splash_page
     # `splash=off`: an empty page, so the app is requested without waiting.
     return "<!doctype html><meta charset=utf-8><title>#{escape(@name)}</title>" if @settings["splash"] == "off"
@@ -98,6 +104,59 @@ class Identity
   end
 end
 
+# Where a bundled app keeps what it writes: the app's own folder is read-only.
+def data_folder(identifier)
+  return "#{(ENV["LOCALAPPDATA"] || ".").tr("\\", "/")}/#{identifier}" if RUBY_PLATFORM.include?("mingw")
+
+  home = ENV["HOME"] || "."
+  return "#{home}/Library/Application Support/#{identifier}" if RUBY_PLATFORM.include?("darwin")
+
+  base = ENV["XDG_DATA_HOME"] || ""
+  base = "#{home}/.local/share" if base.empty?
+  "#{base}/#{identifier}"
+end
+
+# Makes a folder and those above it.
+def make_folder(path)
+  built = ""
+  first = true
+  path.split("/").each do |part|
+    if first
+      built = part
+      first = false
+    else
+      built = "#{built}/#{part}"
+      Dir.mkdir(built) unless File.exist?(built)
+    end
+  end
+end
+
+# Bundled app: start the Ruby that travels with the app on the server that
+# travels with it (werb_boot.rb does the rest), on a free local port.
+def start_bundled(identity, resources)
+  data = data_folder(identity.setting("identifier"))
+  make_folder(data)
+  port = Desktop.free_port
+  log = "#{data}/server.log"
+  windows = RUBY_PLATFORM.include?("mingw")
+  ruby = "#{resources}/ruby"
+  library = identity.setting("ruby.lib").split("|").map { |folder| "#{ruby}/#{folder}" }.join(windows ? ";" : ":")
+  environment = { "WERB_ROOT" => resources, "WERB_DATA" => data, "WERB_PORT" => port.to_s, "WERB_SHELL_PID" => Process.pid.to_s,
+                  "RUBYLIB" => library, "LD_LIBRARY_PATH" => "#{ruby}/lib" }
+  server = 0
+  begin
+    server = Process.spawn(environment, windows ? "#{ruby}/bin/rubyw.exe" : "#{ruby}/bin/ruby", "#{resources}/werb_boot.rb",
+                           chdir: "#{resources}/app", out: File::NULL, err: log)
+  rescue StandardError
+    File.write(log, "The Ruby inside the app could not be started.\n")
+  end
+  open_window(identity)
+  $server_log_tail = true
+  Desktop.stop_with_shell(server, "")
+  failure = identity.failure_page.sub("The Rails server", "Its server") + "<p>The full log is at <code>#{escape(log)}</code></p>"
+  Desktop.show_when_listening("http://127.0.0.1:#{port}/", port, server, failure, log)
+end
+
 def open_window(identity)
   Desktop.open(identity.name, identity.width, identity.height, identity.icon_path, identity.splash_page)
 end
@@ -120,8 +179,12 @@ end
 
 if target.nil? && File.exist?(bundled)
   identity = Identity.new(resources, bundled, "Rails")
-  open_window(identity)
-  Desktop.show(identity.url)
+  if identity.setting("bundle") == "on"
+    start_bundled(identity, resources)
+  else
+    open_window(identity)
+    Desktop.show(identity.url)
+  end
   Desktop.run
 elsif target && (target.start_with?("https://") || target.start_with?("http://"))
   host = target.split("/")[2] || "Rails"

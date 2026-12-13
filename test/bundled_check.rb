@@ -1,0 +1,182 @@
+# Checks an installed bundled app the way its user would meet it, on a
+# computer that has none of the developer's tools. It needs only Ruby's own
+# library, any Ruby from 2.7 on, and is not given to the app: the app is
+# started with an almost empty environment.
+#
+#   ruby test/bundled_check.rb PROGRAM IDENTIFIER [options]
+#
+#   PROGRAM      the installed app's program (…/Contents/MacOS/Name, /opt/name/name, …\Name.exe)
+#   IDENTIFIER   app.identifier, which names its data folder
+#   --fresh             start from no data folder, as on a first installation
+#   --form PATH         the page holding the form that adds a record (default /)
+#   --field NAME        the form's text field (default title)
+#   --list PATH         a page listing the records (default /notes.txt)
+#   --note TEXT         the record to add in the first run (default: none is added)
+#   --expect TEXT       a record that must already be there (may repeat)
+#   --setups A,B        versions the setup command must have recorded in setups.txt
+#   --seconds N         how long the app stays open before it quits by itself (default 20)
+#   --kill              end the app by killing it outright rather than letting it quit
+#
+# It starts the app, waits for its page in the window, adds and reads records
+# through the app's own pages, lets the app quit, and checks that nothing of
+# it is left running.
+require "net/http"
+require "fileutils"
+require "rbconfig"
+require "uri"
+
+program, identifier = ARGV.shift(2)
+abort "usage: ruby test/bundled_check.rb PROGRAM IDENTIFIER [options]" unless program && identifier
+options = { form: "/", field: "title", list: "/notes.txt", expect: [], seconds: 20 }
+until ARGV.empty?
+  case (flag = ARGV.shift)
+  when "--fresh" then options[:fresh] = true
+  when "--kill" then options[:kill] = true
+  when "--expect" then options[:expect] << ARGV.shift
+  when "--setups" then options[:setups] = ARGV.shift.split(",")
+  when "--seconds" then options[:seconds] = ARGV.shift.to_i
+  when "--form", "--field", "--list", "--note" then options[flag.delete_prefix("--").to_sym] = ARGV.shift
+  else abort "unknown option #{flag}"
+  end
+end
+
+WINDOWS = RbConfig::CONFIG["host_os"].match?(/mswin|mingw/)
+MAC = RbConfig::CONFIG["host_os"].include?("darwin")
+program = File.expand_path(program)
+root = File.dirname(program)
+root = File.expand_path("../Resources", root) if MAC && File.basename(root) == "MacOS"
+data = if WINDOWS then File.join(ENV.fetch("LOCALAPPDATA").tr("\\", "/"), identifier)
+       elsif MAC then File.join(Dir.home, "Library/Application Support", identifier)
+       else File.join(ENV["XDG_DATA_HOME"].to_s.empty? ? File.join(Dir.home, ".local/share") : ENV["XDG_DATA_HOME"], identifier)
+       end
+log = File.join(data, "server.log")
+
+def check(what, passed, detail = nil)
+  puts "#{passed ? "ok  " : "FAIL"}  #{what}#{"  (#{detail})" if detail}"
+  return if passed
+
+  $failed = true
+  raise "check failed: #{what}"
+end
+
+def wait_for(seconds)
+  deadline = Time.now + seconds
+  until (value = yield)
+    return nil if Time.now > deadline
+
+    sleep 0.2
+  end
+  value
+end
+
+def alive?(pid)
+  Process.kill(0, pid)
+  true
+rescue Errno::EPERM
+  true
+rescue SystemCallError
+  false
+end
+
+def listening?(port)
+  TCPSocket.open("127.0.0.1", port).close
+  true
+rescue SystemCallError
+  false
+end
+
+if options[:fresh]
+  FileUtils.rm_rf(data)
+  puts "starting from no data folder: #{data}"
+end
+
+# What a program finds when started from the Dock or the applications menu,
+# and nothing of this terminal: no Ruby, no Bundler, no developer's PATH.
+environment = if WINDOWS
+                ENV.to_h.reject { |key, _| key.match?(/\A(RUBY|GEM_|BUNDLE)/i) }.merge("PATH" => "#{ENV["SystemRoot"]}\\System32;#{ENV["SystemRoot"]}")
+              else
+                { "HOME" => Dir.home, "PATH" => "/usr/bin:/bin" }.merge(ENV.to_h.slice("DISPLAY", "XAUTHORITY", "XDG_RUNTIME_DIR", "XDG_DATA_HOME", "WAYLAND_DISPLAY"))
+              end
+environment = environment.merge("WERB_DEBUG" => "1", "WERB_QUIT_AFTER" => (options[:kill] ? 600 : options[:seconds]).to_s)
+trace = File.join(Dir.pwd, "bundled-check-shell.log")
+File.write(trace, "")
+earlier = File.exist?(log) ? File.read(log) : nil # the log of the run before this one
+shell = Process.spawn(environment, [program, program], unsetenv_others: true, err: trace, out: File::NULL)
+server = port = nil
+begin
+  line = wait_for(60) { File.exist?(log) && File.read(log) != earlier && File.read(log)[/^werb: .* on port \d+.*$/] }
+  check "the app started its own server", line, line || (File.exist?(log) ? File.read(log) : "no log at #{log}")
+  port = line[/on port (\d+)/, 1].to_i
+  http = lambda do |request|
+    Net::HTTP.start("127.0.0.1", port, open_timeout: 5, read_timeout: 30) { |connection| connection.request(request) }
+  end
+  up = wait_for(110) do
+    break false unless alive?(shell)
+
+    begin
+      http.call(Net::HTTP::Get.new(options[:list])).code == "200"
+    rescue SystemCallError, Net::ReadTimeout, Net::OpenTimeout, EOFError
+      false
+    end
+  end
+  check "the server answers on 127.0.0.1:#{port}", up, up ? nil : File.read(log).lines.last(30).join
+  shown = wait_for(60) { File.read(trace).include?("first page shown") }
+  check "the page appeared in the window", shown, File.read(trace).lines.last(6).join.strip
+
+  unless WINDOWS
+    # The server is the child of the app's program, and it is the Ruby inside the app.
+    server = `ps -axo pid=,ppid=`.lines.map { |entry| entry.split.map(&:to_i) }.find { |_, parent| parent == shell }&.first
+    executable = if File.exist?("/proc/#{server.to_i}/exe") then File.readlink("/proc/#{server.to_i}/exe")
+                 else `lsof -a -p #{server.to_i} -d txt -Fn 2>/dev/null`.lines.find { |entry| entry.start_with?("n") }.to_s[1..].to_s.strip
+                 end
+    check "the server runs on the Ruby inside the app", executable == File.join(root, "ruby/bin/ruby"), executable
+    listeners = `lsof -nP -a -p #{server.to_i} -iTCP -sTCP:LISTEN 2>/dev/null`.lines.drop(1).map { |entry| entry.split[8] }
+    check "it listens on 127.0.0.1 only", listeners.all? { |address| address.to_s.start_with?("127.0.0.1:") }, listeners.join(" ") unless listeners.empty?
+  end
+
+  list = -> { http.call(Net::HTTP::Get.new(options[:list])).body }
+  before = list.call
+  options[:expect].each { |text| check "the record #{text.inspect} from an earlier run is still there", before.include?(text) }
+  if options[:note]
+    page = http.call(Net::HTTP::Get.new(options[:form]))
+    form = page.body[/<form[^>]*>.*?<\/form>/m].to_s
+    action = form[/<form[^>]*action="([^"]+)"/, 1] || options[:form]
+    fields = { options[:field] => options[:note] }
+    token = form[/name="authenticity_token"[^>]*value="([^"]+)"/, 1] || form[/value="([^"]+)"[^>]*name="authenticity_token"/, 1]
+    fields["authenticity_token"] = token.gsub("&amp;", "&").gsub("&#43;", "+").gsub("&#x2F;", "/").gsub("&#x3D;", "=") if token
+    post = Net::HTTP::Post.new(action)
+    post.set_form_data(fields)
+    cookies = page.get_fields("set-cookie").to_a.map { |cookie| cookie.split(";").first }
+    post["Cookie"] = cookies.join("; ") unless cookies.empty?
+    post["Origin"] = "http://127.0.0.1:#{port}"
+    answer = http.call(post)
+    check "a record was added through the app's form", %w[200 201 302 303].include?(answer.code), "#{answer.code} #{answer.body.to_s[0, 300]}"
+    check "the record #{options[:note].inspect} is listed", list.call.include?(options[:note])
+  end
+  puts list.call.lines.map { |entry| "      #{entry}" }.join
+  if options[:setups]
+    recorded = File.exist?(File.join(data, "setups.txt")) ? File.read(File.join(data, "setups.txt")).lines.map { |entry| entry.split.first } : []
+    check "the setup command ran for #{options[:setups].join(", ")} and only then", recorded == options[:setups], recorded.join(",")
+  end
+  check "the installed version is recorded in the data folder", File.exist?(File.join(data, "version")), File.join(data, "version")
+
+  if options[:kill]
+    Process.kill("KILL", shell)
+    puts "      killed the app outright"
+  end
+  gone = wait_for(options[:kill] ? 20 : options[:seconds] + 30) { Process.wait(shell, Process::WNOHANG) }
+  check "the app #{options[:kill] ? "is gone" : "quit by itself"}", gone
+  shell = nil
+  check "nothing listens on the server's port any more", wait_for(20) { !listening?(port) }
+  check "the server process is gone", wait_for(20) { !alive?(server) }, "pid #{server}" if server
+  puts "Bundled app: OK"
+rescue RuntimeError => e
+  warn e.message
+  puts "---- the app's trace ----", File.read(trace) if File.exist?(trace)
+  puts "---- #{log} ----", File.read(log).lines.last(60).join if File.exist?(log)
+  exit 1
+ensure
+  # Only what this check started is ever stopped.
+  Process.kill("KILL", shell) rescue nil if shell
+  Process.kill("KILL", server) rescue nil if server && $failed
+end

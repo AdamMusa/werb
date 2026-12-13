@@ -338,8 +338,8 @@ module Werb
       platforms.each do |platform|
         # Each system takes the packages named for it, or its default.
         wanted = (formats.uniq & Builder.formats_for(platform) if package)
-        result = Builder.new(config, output: output, dist: dist, platform: platform, formats: wanted).build
-        puts "#{package ? "Packaged" : "Built"} #{config.name} #{config.version} for #{platform}, showing #{config.url}"
+        result = Builder.new(config, output: output, dist: dist, platform: platform, formats: wanted, log: ->(step) { puts "#{step}…" }).build
+        puts "#{package ? "Packaged" : "Built"} #{config.name} #{config.version} for #{platform}, #{config.bundled? ? "with the app, its Ruby and its gems inside" : "showing #{config.url}"}"
         result.each_value { |path| puts "  #{path.delete_prefix("#{Dir.pwd}/")}  (#{megabytes(path)} MB)" }
         note = File.join(File.dirname(Werb.shell(platform)), "UNTESTED")
         puts "  Note: #{File.read(note).strip}" if File.exist?(note)
