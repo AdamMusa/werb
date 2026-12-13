@@ -74,16 +74,19 @@ rotation so that network swings fall on every tool alike.
 
 ### Footprint
 
-| | App size | Download | Web engine | To build it you install |
+| | App size | Download | Engines shipped inside | To build it you install |
 |---|---:|---:|---|---|
-| **werb** | **0.47 MB** | **0.24 MB** | the system's | Ruby |
-| Rust (wry + tao) | 0.72 MB | 0.35 MB | the system's | Rust, Xcode tools |
-| Tauri 2 | 3.2 MB | 1.3 MB | the system's | Rust, Node, Xcode tools |
-| Flutter | 38.8 MB | 15.5 MB | the system's | Flutter SDK, Xcode |
-| Ruflet | 82.5 MB | 32.3 MB | the system's | Ruby, Flutter SDK, Xcode, CocoaPods |
-| Electron | 263.6 MB | 119.2 MB | bundled Chromium | Node |
+| **werb** | **0.47 MB** | **0.24 MB** | none | Ruby |
+| Rust (wry + tao) | 0.72 MB | 0.35 MB | none | Rust, Xcode tools |
+| Tauri 2 | 3.2 MB | 1.3 MB | none | Rust, Node, Xcode tools |
+| Flutter | 38.8 MB | 15.5 MB | Flutter's own rendering engine | Flutter SDK, Xcode |
+| Ruflet | 82.5 MB | 32.3 MB | Flutter's engine and a Ruby runtime | Ruby, Flutter SDK, Xcode, CocoaPods |
+| Electron | 263.6 MB | 119.2 MB | a whole browser (Chromium) and Node | Node |
 
-Werb is the smallest by a wide margin: about a third smaller than hand-written
+All six draw the page with a web view; five of them use the one built into
+macOS (Flutter and Ruflet through a plugin, on top of the engine they ship for
+their own interface), and Electron brings its own. Werb is the smallest by a
+wide margin: about a third smaller than hand-written
 Rust, 7 times smaller than Tauri, 80 times smaller than Flutter and 560 times
 smaller than Electron.
 
