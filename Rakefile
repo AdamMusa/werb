@@ -132,7 +132,12 @@ end
 # iOS, the Android NDK's for Android. Spinel's runtime library is built for
 # the phone the same way, from Spinel's own sources, into build/.
 SPINEL_HOME = File.dirname(File.realpath(SPINEL)).then { File.directory?("#{_1}/lib") ? _1 : File.dirname(_1) } rescue nil
-RUNTIME_MEMBERS = %w[sp_bigint sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc sp_slab sp_alloc sp_dtoa sp_marshal
+# Compiled for size, as one whole (-flto): the phone's compiler then drops and
+# folds what the shell never uses, across Spinel's runtime and the shell alike.
+SMALL = %w[-Oz -flto -fno-unwind-tables -fno-asynchronous-unwind-tables -fmerge-all-constants].freeze
+# (No sp_bigint: the shell is compiled with --no-bigint, so Spinel's few-byte
+# stand-in, lib/nobigint/sp_bigint_none.c, takes the place of big numbers.)
+RUNTIME_MEMBERS = %w[sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc sp_slab sp_alloc sp_dtoa sp_marshal
                      sp_format sp_format_nf sp_string sp_inspect sp_poly_cold sp_array sp_str sp_str_cold sp_str_crypt sp_hash
                      sp_proc sp_exc sp_re sp_random sp_fiber sp_sched sp_io sp_iobuffer sp_cold sp_enum_str sp_process
                      sp_process_status sp_rtclass sp_dsend sp_gc_none].freeze
@@ -146,8 +151,8 @@ def spinel_runtime(name, compiler, archiver: "ar", flags: [])
   return archive if File.exist?(archive)
 
   FileUtils.mkdir_p(out)
-  common = %w[-c -Os -Wno-all -ffunction-sections -fdata-sections -ffp-contract=off -DSP_GC_NONE] + flags + ["-I#{lib}", "-I#{lib}/regexp", "-I#{lib}/regexp/shim"]
-  sources = RUNTIME_REGEXP.map { "#{lib}/regexp/#{_1}.c" } + RUNTIME_MEMBERS.map { "#{lib}/#{_1}.c" }
+  common = %w[-c -Wno-all] + SMALL + %w[ -ffunction-sections -fdata-sections -ffp-contract=off -DSP_GC_NONE] + flags + ["-I#{lib}", "-I#{lib}/regexp", "-I#{lib}/regexp/shim"]
+  sources = ["#{lib}/nobigint/sp_bigint_none.c"] + RUNTIME_REGEXP.map { "#{lib}/regexp/#{_1}.c" } + RUNTIME_MEMBERS.map { "#{lib}/#{_1}.c" }
   sources.each_slice(8) do |group|
     group.map { |source| Thread.new { sh(*compiler, *common, source, "-o", "#{out}/#{File.basename(source, ".c")}.o", verbose: false) } }.each(&:join)
   end
@@ -159,9 +164,9 @@ end
 def mobile_shell(name, compiler, output, flags: [], link: [])
   runtime = spinel_runtime(name, compiler, flags: flags)
   generated = "build/#{name}/mobile_gen.c"
-  sh SPINEL, "shell/mobile.rb", "-O", "z", "--gc=none", "--cc=#{compiler.join(" ")}", "-c", "--force", "-o", generated
+  sh SPINEL, "shell/mobile.rb", "-O", "z", "--gc=none", "--no-bigint", "--cc=#{compiler.join(" ")}", "-c", "--force", "-o", generated
   FileUtils.mkdir_p(File.dirname(output))
-  sh(*compiler, *%w[-Os -Wno-all -ffunction-sections -fdata-sections -ffp-contract=off -DSP_INT_OVERFLOW_MODE_RAISE], *flags,
+  sh(*compiler, *SMALL, *%w[-Wno-all -ffunction-sections -fdata-sections -ffp-contract=off -DSP_INT_OVERFLOW_MODE_RAISE], *flags,
      "-I#{SPINEL_HOME}/lib", "-I#{SPINEL_HOME}/lib/regexp", generated, runtime, *link, "-lm", "-o", output)
   puts "#{output}: #{File.size(output)} bytes"
 end
@@ -203,13 +208,13 @@ namespace :shell do
       generated = "build/#{name}/mobile_gen.c"
       # A library, not a program: Android loads it and calls Shell.created, after
       # which werb_boot runs what a program would have run at its start.
-      sh SPINEL, "shell/mobile.rb", "-O", "z", "--gc=none", "--cc=#{compiler.join(" ")}", "-c", "--force",
+      sh SPINEL, "shell/mobile.rb", "-O", "z", "--gc=none", "--no-bigint", "--cc=#{compiler.join(" ")}", "-c", "--force",
          "--ext-init", "werb_boot", "--ext-entry", "Shell.created", "-o", generated
       output = "shells/#{name}/werb"
       FileUtils.mkdir_p(File.dirname(output))
-      sh(*compiler, *%w[-Os -Wno-all -fPIC -D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__ -ffunction-sections -fdata-sections -ffp-contract=off -DSP_INT_OVERFLOW_MODE_RAISE],
+      sh(*compiler, *SMALL, *%w[-Wno-all -fPIC -D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__ -ffunction-sections -fdata-sections -ffp-contract=off -DSP_INT_OVERFLOW_MODE_RAISE],
          "-I#{SPINEL_HOME}/lib", "-I#{SPINEL_HOME}/lib/regexp", generated, runtime,
-         *%w[-shared -Wl,-soname,libwerb.so -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,-z,max-page-size=16384 -landroid -llog -lm],
+         *%w[-shared -Wl,-soname,libwerb.so -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,--icf=all -Wl,-z,max-page-size=16384 -landroid -llog -lm],
          "-o", output)
       sh "#{tools}/llvm-strip", "--strip-unneeded", output
       puts "#{output}: #{File.size(output)} bytes"

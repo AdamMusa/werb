@@ -18,6 +18,15 @@ ios-simulator` makes it (the same runtime file as the release).
 
 ## Results
 
+> **Sizes since this run (2026-12-13, later the same day).** The runtimes were
+> rebuilt for size (whole-program optimisation, no big-number support, no
+> unwind tables) and the release .apk now carries the phone processor only.
+> werb today: release .apk 0.31 MB (was 0.97), iPhone .app 0.29 MB (was
+> 0.46), .ipa 0.12 MB (was 0.20). Both smaller runtimes were run once and
+> showed their page (iOS Simulator; arm64 Android emulator, Android 16).
+> Times and memory below were measured with the earlier runtimes and have
+> not been measured again.
+
 ### iOS Simulator
 
 | Tool | Version | .app run in the Simulator | zipped | .app for iPhone (release, unsigned) | zipped | Time to page finished: median (min–max) | Memory (RSS) app / WebKit helpers | phys_footprint app / helpers | Page drawn |
