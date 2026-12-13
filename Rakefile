@@ -149,7 +149,7 @@ def spinel_runtime(name, compiler, archiver: "ar", flags: [])
   sources.each_slice(8) do |group|
     group.map { |source| Thread.new { sh(*compiler, *common, source, "-o", "#{out}/#{File.basename(source, ".c")}.o", verbose: false) } }.each(&:join)
   end
-  sh(*archiver, "rcs", archive, *sources.map { "#{out}/#{File.basename(_1, ".c")}.o" }, verbose: false)
+  sh(archiver, "rcs", archive, *sources.map { "#{out}/#{File.basename(_1, ".c")}.o" }, verbose: false)
   archive
 end
 
@@ -177,5 +177,38 @@ namespace :shell do
       sh "xcrun", "--sdk", sdk, "strip", "-x", "shells/#{name}/werb"
       puts "shells/#{name}/werb: #{File.size("shells/#{name}/werb")} bytes"
     end
+  end
+end
+
+# Android: the NDK's compiler, found in the Android SDK (ANDROID_NDK, else the newest under ANDROID_HOME/ndk).
+def android_ndk
+  home = ENV["ANDROID_NDK"] || Dir[File.join(ENV["ANDROID_HOME"] || File.expand_path("~/Library/Android/sdk"), "ndk", "*")].max_by { Gem::Version.new(File.basename(_1)) }
+  tools = home && Dir[File.join(home, "toolchains/llvm/prebuilt/*/bin")].first
+  tools or abort "The Android NDK was not found. Set ANDROID_NDK to its folder."
+end
+
+ANDROID_MINIMUM = 24 # Android 7
+
+namespace :shell do
+  desc "Build the Android shell: libwerb.so for arm64 phones and emulators (needs the Android NDK)"
+  task :android do
+    name, tools = "android-arm64", android_ndk
+    compiler = ["#{tools}/aarch64-linux-android#{ANDROID_MINIMUM}-clang"]
+    runtime = spinel_runtime(name, compiler, archiver: "#{tools}/llvm-ar", flags: %w[-fPIC -D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__])
+    # (That definition lets the runtime name functions newer than Android 7, such as
+    # the ones behind Exception#backtrace; the shell does not call them.)
+    generated = "build/#{name}/mobile_gen.c"
+    # A library, not a program: Android loads it and calls Shell.created, after
+    # which werb_boot runs what a program would have run at its start.
+    sh SPINEL, "shell/mobile.rb", "-O", "z", "--gc=none", "--cc=#{compiler.join(" ")}", "-c", "--force",
+       "--ext-init", "werb_boot", "--ext-entry", "Shell.created", "-o", generated
+    output = "shells/#{name}/werb"
+    FileUtils.mkdir_p(File.dirname(output))
+    sh(*compiler, *%w[-Os -Wno-all -fPIC -D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__ -ffunction-sections -fdata-sections -ffp-contract=off -DSP_INT_OVERFLOW_MODE_RAISE],
+       "-I#{SPINEL_HOME}/lib", "-I#{SPINEL_HOME}/lib/regexp", generated, runtime,
+       *%w[-shared -Wl,-soname,libwerb.so -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,-z,max-page-size=16384 -landroid -llog -lm],
+       "-o", output)
+    sh "#{tools}/llvm-strip", "--strip-unneeded", output
+    puts "#{output}: #{File.size(output)} bytes"
   end
 end
