@@ -194,7 +194,7 @@ Screenshots are in `docs/screenshots/`.
 | Typing on Android | text field focused, keyboard shown, page resized above it (`android-emulator-keyboard.png`) |
 | The .apk made in Ruby is valid | installs on the emulator; `apksigner verify` accepts the v2 signature; `zipalign -c -P 16` accepts the alignment; `aapt2 dump badging` reads the manifest and icon |
 | `werb dev android` | local server reached through `adb reverse`; stopped when the app was left |
-| Settings, packaging, signature | `ruby -Ilib -Itest test/werb_test.rb` (26 tests; the .apk signature is checked there in Ruby) |
+| Settings, packaging, signature | `ruby -Ilib -Itest test/werb_test.rb` (28 tests; the .apk signature is checked there in Ruby). The same suite passes on GitHub for the branch, on macOS, Linux and Windows |
 
 ## What is not verified or not there
 
