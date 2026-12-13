@@ -108,24 +108,6 @@ Activity Monitor shows), ten seconds after the page has loaded. *The app
 itself* is the tool's own process; *with the web engine* adds the processes
 that draw the page.
 
-**Where the memory goes.** For werb on this page:
-
-| Process | Memory | What it is |
-|---|---:|---|
-| werb | 26–28 MB | The window and macOS's own window and web view libraries. |
-| Web content | 66–95 MB | alkimist.dev itself: its JavaScript, styles and images. It varies from run to run. |
-| Graphics | 15 MB | WebKit's drawing process |
-| Networking | 8 MB | WebKit's network process |
-
-Werb's share is at the floor for a macOS window that holds a web view: a
-hand-written Rust program measures the same 28 MB. The rest belongs to the
-page and to WebKit, and is the same for every tool that uses the system web
-view. We tried the switches that could lower it (returning freed memory after
-load, software drawing, no page cache): none gave a gain that held up, and
-software drawing moved memory from the graphics process into the page's. So
-werb leaves WebKit's defaults alone. A lighter page is what lowers this number:
-on a simple page the whole app is about 70 MB.
-
 **How to read this.** Werb, Rust and Tauri all draw with the same system web
 view, and once a page is on screen that web view is nearly all of the cost:
 the three are level on start-up and memory, within the run-to-run spread. What
