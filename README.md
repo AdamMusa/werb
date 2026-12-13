@@ -92,29 +92,50 @@ smaller than Electron.
 
 ### Start-up and memory
 
-| | Launch to page loaded | Memory, app process | Memory, whole app |
+| | Launch to page loaded | Memory, the app itself | Memory, with the web engine |
 |---|---:|---:|---:|
-| **werb** | **905 ms** (880–948) | 28 MB | 249 MB |
-| Rust (wry + tao) | 927 ms (888–956) | 28 MB | 251 MB |
-| Tauri 2 | 950 ms (947–1004) | 27 MB | 241 MB ¹ |
-| Flutter | 1019 ms (1001–1390) | 32 MB | 253 MB ¹ |
-| Electron | 1056 ms (896–1168) | 43 MB | 471 MB |
-| Ruflet | 1222 ms (1200–1928) | 91 MB | 316 MB ² |
+| **werb** | **905 ms** (880–948) | 28 MB | 145 MB |
+| Rust (wry + tao) | 927 ms (888–956) | 28 MB | 145 MB |
+| Tauri 2 | 950 ms (947–1004) | 27 MB | 104 MB ¹ |
+| Flutter | 1019 ms (1001–1390) | 32 MB | 109 MB ¹ |
+| Electron | 1056 ms (896–1168) | 43 MB | 216 MB |
+| Ruflet | 1222 ms (1200–1928) | 91 MB | 210 MB ² |
 
 *Launch to page loaded*: median (range), from starting the program to its
 "page finished loading" event; the page comes over the internet.
-*App process*: the memory the tool itself is charged (`phys_footprint`).
-*Whole app*: resident memory of the app plus the web engine's helper processes.
+*Memory*: what macOS charges each process (`phys_footprint`, the figure
+Activity Monitor shows), ten seconds after the page has loaded. *The app
+itself* is the tool's own process; *with the web engine* adds the processes
+that draw the page.
+
+**Where the memory goes.** For werb on this page:
+
+| Process | Memory | What it is |
+|---|---:|---|
+| werb | 26–28 MB | The window and macOS's own window and web view libraries. |
+| Web content | 66–95 MB | alkimist.dev itself: its JavaScript, styles and images. It varies from run to run. |
+| Graphics | 15 MB | WebKit's drawing process |
+| Networking | 8 MB | WebKit's network process |
+
+Werb's share is at the floor for a macOS window that holds a web view: a
+hand-written Rust program measures the same 28 MB. The rest belongs to the
+page and to WebKit, and is the same for every tool that uses the system web
+view. We tried the switches that could lower it (returning freed memory after
+load, software drawing, no page cache): none gave a gain that held up, and
+software drawing moved memory from the graphics process into the page's. So
+werb leaves WebKit's defaults alone. A lighter page is what lowers this number:
+on a simple page the whole app is about 70 MB.
 
 **How to read this.** Werb, Rust and Tauri all draw with the same system web
 view, and once a page is on screen that web view is nearly all of the cost:
 the three are level on start-up and memory, within the run-to-run spread. What
 werb changes is everything around the web view — the size of what you ship,
 the toolchain you need, and the language you work in. Electron pays for
-carrying its own browser: roughly twice the memory and 560 times the size.
+carrying its own browser in both size and memory.
 
 ¹ In four of the five runs the Tauri and Flutter windows stayed blank behind
-other windows, so their memory figures are probably about 10 MB low.<br>
+other windows, so their web-engine memory is understated; with the page
+drawn they would sit near werb and Rust.<br>
 ² Ruflet 0.0.23 did not build as published on this toolchain and needed local
 patches; its row is not reproducible from the released gems alone.
 
