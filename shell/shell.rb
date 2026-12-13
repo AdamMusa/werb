@@ -97,10 +97,10 @@ class Identity
       "</style>#{icon}<div>#{escape(@settings["splash.text"] || @name)}</div><div class=bar></div>"
   end
 
-  def failure_page
+  def failure_page(whose)
     "<!doctype html><meta charset=utf-8><title>#{escape(@name)}</title>" \
       "<body style=\"font:14px system-ui,sans-serif;margin:48px;max-width:760px;background:#fff;color:#111\">" \
-      "<h2>#{escape(@name)} could not start</h2><p>The Rails server stopped before it could serve a page.</p>"
+      "<h2>#{escape(@name)} could not start</h2><p>#{whose} server stopped before it could serve a page.</p>"
   end
 end
 
@@ -116,44 +116,27 @@ def data_folder(identifier)
   "#{base}/#{identifier}"
 end
 
-# Makes a folder and those above it.
-def make_folder(path)
-  built = ""
-  first = true
-  path.split("/").each do |part|
-    if first
-      built = part
-      first = false
-    else
-      built = "#{built}/#{part}"
-      Dir.mkdir(built) unless File.exist?(built)
-    end
-  end
-end
-
 # Bundled app: start the Ruby that travels with the app on the server that
-# travels with it (werb_boot.rb does the rest), on a free local port.
+# travels with it, on a free local port. werb_boot.rb does the rest: it makes
+# the data folder and writes the log there.
 def start_bundled(identity, resources)
   data = data_folder(identity.setting("identifier"))
-  make_folder(data)
   port = Desktop.free_port
   log = "#{data}/server.log"
   windows = RUBY_PLATFORM.include?("mingw")
   ruby = "#{resources}/ruby"
-  library = identity.setting("ruby.lib").split("|").map { |folder| "#{ruby}/#{folder}" }.join(windows ? ";" : ":")
+  program = windows ? "#{ruby}/bin/rubyw.exe" : "#{ruby}/bin/ruby"
   environment = { "WERB_ROOT" => resources, "WERB_DATA" => data, "WERB_PORT" => port.to_s, "WERB_SHELL_PID" => Process.pid.to_s,
-                  "RUBYLIB" => library, "LD_LIBRARY_PATH" => "#{ruby}/lib" }
+                  "RUBYLIB" => "#{ruby}/#{identity.setting("ruby.lib")}#{windows ? ";" : ":"}#{ruby}/#{identity.setting("ruby.arch")}",
+                  "LD_LIBRARY_PATH" => "#{ruby}/lib" }
   server = 0
-  begin
-    server = Process.spawn(environment, windows ? "#{ruby}/bin/rubyw.exe" : "#{ruby}/bin/ruby", "#{resources}/werb_boot.rb",
-                           chdir: "#{resources}/app", out: File::NULL, err: log)
-  rescue StandardError
-    File.write(log, "The Ruby inside the app could not be started.\n")
+  if File.exist?(program)
+    server = Process.spawn(environment, program, "#{resources}/werb_boot.rb", chdir: "#{resources}/app", out: File::NULL, err: File::NULL)
   end
   open_window(identity)
   $server_log_tail = true
   Desktop.stop_with_shell(server, "")
-  failure = identity.failure_page.sub("The Rails server", "Its server") + "<p>The full log is at <code>#{escape(log)}</code></p>"
+  failure = identity.failure_page("Its") + "<p>The full log is at <code>#{escape(log)}</code></p>"
   Desktop.show_when_listening("http://127.0.0.1:#{port}/", port, server, failure, log)
 end
 
@@ -218,6 +201,6 @@ else
   identity = Identity.new(dir, handoff || File.join(dir, "config/desktop.conf"), titleize(File.basename(File.expand_path(dir))))
   open_window(identity)
   Desktop.stop_with_shell(rails, pid_file)
-  Desktop.show_when_listening("http://localhost:#{port}#{start}", port, rails, identity.failure_page, log)
+  Desktop.show_when_listening("http://localhost:#{port}#{start}", port, rails, identity.failure_page("The Rails"), log)
   Desktop.run
 end

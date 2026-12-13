@@ -54,7 +54,7 @@ module Werb
       { "bundle" => "on", "identifier" => @config.identifier, "version" => @config.version,
         "server" => @config.bundle_server, "setup" => @config.setup,
         "bundle.without" => @config.bundle_without.join(":"),
-        "ruby.lib" => library_folders.join("|") }.compact
+        "ruby.lib" => library_folders[0], "ruby.arch" => library_folders[1] }.compact
     end
 
     # The app's own files, without what the ignore list names.

@@ -130,6 +130,12 @@ begin
                  else `lsof -a -p #{server.to_i} -d txt -Fn 2>/dev/null`.lines.find { |entry| entry.start_with?("n") }.to_s[1..].to_s.strip
                  end
     check "the server runs on the Ruby inside the app", executable == File.join(root, "ruby/bin/ruby"), executable
+    loaded = if File.exist?("/proc/#{server.to_i}/maps") then File.readlines("/proc/#{server.to_i}/maps").map { |entry| entry.split(" ", 6)[5].to_s.strip }
+             else `lsof -a -p #{server.to_i} -d txt -Fn 2>/dev/null`.lines.select { |entry| entry.start_with?("n") }.map { |entry| entry[1..].strip }
+             end
+    loaded = loaded.select { |path| path.start_with?("/") }.uniq
+    foreign = loaded.reject { |path| path.start_with?("#{root}/", "/usr/lib/", "/usr/share/", "/System/", "/lib/", "/lib64/", "/private/var/db/", "/Library/Preferences/", "/dev/", "/memfd:", "#{data}/") }
+    check "everything it has loaded (#{loaded.size} files) is inside the app or part of the system", !loaded.empty? && foreign.empty?, foreign.first(5).join(" ")
     listeners = `lsof -nP -a -p #{server.to_i} -iTCP -sTCP:LISTEN 2>/dev/null`.lines.drop(1).map { |entry| entry.split[8] }
     check "it listens on 127.0.0.1 only", listeners.all? { |address| address.to_s.start_with?("127.0.0.1:") }, listeners.join(" ") unless listeners.empty?
   end

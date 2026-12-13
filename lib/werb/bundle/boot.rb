@@ -6,13 +6,17 @@
 #   WERB_DATA   the user's own folder for this app: database, log, secret
 #   WERB_PORT   the free local port the window will ask for
 #
-# It prepares the data folder, sets a production environment, runs the setup
+# It makes the data folder, sets a production environment, runs the setup
 # command when the installed version has changed, and then becomes the server.
 require "rbconfig"
+require "fileutils"
 require "shellwords"
 require "securerandom"
 
 root, data, port = ENV.fetch("WERB_ROOT"), ENV.fetch("WERB_DATA"), ENV.fetch("WERB_PORT")
+# Everything the server prints goes to a log in the data folder; each start begins it anew.
+FileUtils.mkdir_p(data)
+$stderr.reopen(File.join(data, "server.log"), "w")
 $stdout.reopen($stderr)
 $stdout.sync = $stderr.sync = true
 
