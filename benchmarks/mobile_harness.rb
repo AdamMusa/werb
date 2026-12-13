@@ -32,6 +32,7 @@ require "timeout"
 SETTLE_SECONDS = 10 # wait after "page finished" before reading memory
 LOAD_TIMEOUT = 90   # give up on a run after this many seconds
 PAUSE = 2
+UNTIMED_WAIT = 8    # for an app with no line to read: how long its page is given to load
 
 def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 def capture(*command) = Open3.capture2e(*command).first
@@ -87,17 +88,30 @@ class IOS
     system("xcrun", "simctl", "terminate", @udid, app["bundle"], out: File::NULL, err: File::NULL)
     sleep PAUSE
     environment = (app["env"] || {}).to_h { |key, value| ["SIMCTL_CHILD_#{key}", value] }
-    marker = Regexp.new(Regexp.escape(app["marker"]))
+    marker = app["marker"] && Regexp.new(Regexp.escape(app["marker"]))
+    pid = nil
     before = helpers.keys # helpers of apps closed a moment ago may still be around
+    # "oslog": true — the app's line goes to the system log, not to its console
+    # (React Native in release mode): listen there instead, from before the launch.
+    system_log = nil
+    if app["oslog"]
+      system_log = IO.popen(["xcrun", "simctl", "spawn", @udid, "log", "stream", "--level", "info", "--style", "compact",
+                             "--predicate", "eventMessage CONTAINS \"#{app["marker"]}\""], err: File::NULL)
+      system_log.gets # its heading: the stream is open
+    end
     started = now
     input, output, waiter = Open3.popen2e(environment, "xcrun", "simctl", "launch", "--console-pty", "--terminate-running-process", @udid, app["bundle"])
     input.close
-    pid, loaded = nil, nil
+    if system_log
+      pid = output.gets.to_s[/: (\d+)/, 1]&.to_i
+      output = system_log
+    end
+    loaded = nil
     begin
-      Timeout.timeout(LOAD_TIMEOUT) do
+      Timeout.timeout(marker ? LOAD_TIMEOUT : UNTIMED_WAIT) do
         output.each_line do |line|
           pid ||= line[/#{Regexp.escape(app["bundle"])}: (\d+)/, 1]&.to_i
-          next unless line.match?(marker)
+          next unless marker && line.match?(marker)
 
           loaded = now
           break
@@ -107,7 +121,9 @@ class IOS
       nil
     end
     result = { loaded_ms: loaded && ((loaded - started) * 1000).round }
-    if loaded
+    # No line to wait for: the time is not measured, and memory is read after a fixed wait.
+    result[:untimed] = true unless marker
+    if loaded || !marker
       sleep SETTLE_SECONDS
       pid ||= capture("xcrun", "simctl", "spawn", @udid, "launchctl", "list").lines.grep(/#{Regexp.escape(app["bundle"])}/).first.to_s.split.first.to_i
       helper = helpers.reject { |helper_pid, _| before.include?(helper_pid) }
@@ -121,7 +137,8 @@ class IOS
   ensure
     system("xcrun", "simctl", "terminate", @udid, app["bundle"], out: File::NULL, err: File::NULL)
     Process.kill("TERM", waiter.pid) rescue nil
-    output&.close
+    Process.kill("TERM", system_log.pid) rescue nil if system_log
+    output&.close rescue nil
   end
 end
 
@@ -150,7 +167,7 @@ class Droid
     adb("shell", "am", "force-stop", app["package"])
     sleep PAUSE
     adb("logcat", "-c")
-    marker = Regexp.new(Regexp.escape(app["marker"]))
+    marker = app["marker"] && Regexp.new(Regexp.escape(app["marker"]))
     log = IO.popen(["adb", "-s", @serial, "logcat", "-v", "raw"], err: File::NULL)
     before = renderer_pids
     started = now
@@ -167,9 +184,14 @@ class Droid
       end
     rescue Timeout::Error
       nil
-    end
+    end if marker
     result = { loaded_ms: loaded && ((loaded - started) * 1000).round }
-    if loaded
+    # No line to wait for: the time is not measured, and memory is read after a fixed wait.
+    unless marker
+      sleep UNTIMED_WAIT
+      result[:untimed] = true
+    end
+    if loaded || !marker
       sleep SETTLE_SECONDS
       pss, rss = memory(app["package"])
       # The web view's page runs in a process of its own, the same for every app.
@@ -209,7 +231,11 @@ def report(results)
       data = row[system]
       runs = data["runs"] || []
       times = runs.filter_map { _1["loaded_ms"] }
-      time = times.empty? ? "did not finish" : "#{median(times)} ms (#{times.min}–#{times.max})"
+      time = if runs.empty? then "–"
+             elsif runs.all? { _1["untimed"] } then "not measured"
+             elsif times.empty? then "did not finish"
+             else "#{median(times)} ms (#{times.min}–#{times.max})"
+             end
       drawn = runs.empty? ? "–" : "#{runs.count { _1["drawn"] }}/#{runs.size}"
       middle = ->(key) { median(runs.filter_map { _1[key] }) }
       if system == "ios"
