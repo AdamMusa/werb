@@ -11,6 +11,8 @@
 #   icon=icon.png
 #   splash.background=#0b1020
 #   mobile.status_bar=light
+#   mobile.pull_to_refresh=true
+#   mobile.loading=off
 
 if RUBY_PLATFORM.include?("darwin")
   require_relative "mobile_ios"
@@ -47,8 +49,10 @@ def start_app
   # The splash is a web view of its own, laid over the app's until the first
   # page is up; the app is requested at once, behind it. `app.splash false`: none.
   splash = identity.setting("splash", "") == "off" ? "" : identity.splash_page
-  Desktop.open(identity.name, splash, background, fixed.empty?, identity.setting("mobile.status_bar", ""), identity.setting("mobile.edge_to_edge", "") == "true")
   Desktop.pull_to_refresh(identity.setting("mobile.pull_to_refresh", "") == "true")
+  # A spinner in the middle of the screen while a later page loads, unless turned off.
+  Desktop.loading(identity.setting("mobile.loading", "") != "off")
+  Desktop.open(identity.name, splash, background, fixed.empty?, identity.setting("mobile.status_bar", ""), identity.setting("mobile.edge_to_edge", "") == "true")
   Desktop.show(identity.url)
   Desktop.run
 end

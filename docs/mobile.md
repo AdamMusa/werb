@@ -66,7 +66,8 @@ Werb.configure do |app|
              status_bar: :light,       # :light or :dark text, :hidden; left out: chosen to be readable
              background: "#0b1020",    # behind the status bar, instead of the page's own colour
              edge_to_edge: false,      # true: the page draws under the bars itself (env(safe-area-inset-top))
-             pull_to_refresh: true,    # iOS: pulling the page down loads it again
+             pull_to_refresh: true,    # pulling the page down from its top loads it again
+             loading: false,           # no spinner in the middle of the screen while a page loads (default: shown)
              build: 42                 # build number beside the version, where a store wants one
 
   # What the page may ask the phone for, with the reason iOS shows the user.
@@ -139,7 +140,8 @@ and the app's; the colour does not change.
 | Cookies and storage between launches | kept | kept (written when the app is left) |
 | Rotation | no reload | no reload |
 | Address cannot be reached | a page saying so, with "Try again" | the same |
-| Pull to refresh | `pull_to_refresh: true` | not there (Android has no such view built in) |
+| Pull to refresh | `pull_to_refresh: true`: iOS's own refresh control | `pull_to_refresh: true`: a disc with a turning ring, drawn by a script werb runs in the page (below) |
+| A page takes its time (link, form, reload) | iOS's spinner on a small plate in the middle, after 0.3 s; `loading: false` for none | Android's spinner on a disc in the middle, after 0.3 s; `loading: false` for none |
 | Web view crashed or updated under the app | iOS reloads | the screen is made again |
 | No web view on the device | cannot happen | a notice, and the app closes |
 
@@ -221,15 +223,15 @@ arrays go away.
 **2. `classes.dex`, written by Ruby (an experiment).** Android hands some
 events only to a Java object of the app's own: a chosen file, a permission
 prompt, a download, a link to another app, a failed page. `lib/werb/dex.rb`
-therefore writes a `classes.dex` of 2096 bytes, as bytes, from Ruby. No Java
+therefore writes a `classes.dex` of 2248 bytes, as bytes, from Ruby. No Java
 or Kotlin source exists, and neither `javac` nor `d8` is used. It declares
 four classes and nothing else:
 
 | Class | Extends | Methods declared `native` (their bodies are Ruby, in `libwerb.so`) |
 |---|---|---|
 | `werb.Screen` | `NativeActivity` | `onActivityResult`, `onRequestPermissionsResult` |
-| `werb.Pages` | `WebViewClient` | `shouldOverrideUrlLoading`, `onPageFinished`, `onReceivedError`, `onRenderProcessGone` |
-| `werb.Asks` | `WebChromeClient` | `onShowFileChooser`, `onPermissionRequest`, `onGeolocationPermissionsShowPrompt` |
+| `werb.Pages` | `WebViewClient` | `shouldOverrideUrlLoading`, `onPageStarted`, `onPageFinished`, `onReceivedError`, `onRenderProcessGone` |
+| `werb.Asks` | `WebChromeClient` | `onShowFileChooser`, `onPermissionRequest`, `onProgressChanged`, `onGeolocationPermissionsShowPrompt` |
 | `werb.Downloads` | `Object`, implements `DownloadListener` | `onDownloadStart` |
 
 The only bytecode in it is each class's constructor: call the parent's
@@ -239,6 +241,38 @@ file, and Android 14 and 16 load it. The experiment lives in its own commits
 (`053958f`, `bc07892`, `9c0c26d`) and can be reverted; without it the Android
 app still shows pages, but loses uploads, permissions, downloads, links to
 other apps and its own "could not be reached" page.
+
+### Pull to refresh and the loading spinner
+
+**The spinner** is the system's own on both: `UIActivityIndicatorView` on a
+small plate of the system's frosted material on iOS, an indeterminate
+`ProgressBar` on a disc on Android, in the middle of the page, light or dark
+as the phone is. It is asked for when a page begins to load and shown only
+if the page is still loading 0.3 s later, so quick pages show none. It is
+not shown for the first page (the splash has its own progress) nor while a
+pull to refresh is under way, it lets touches through, and it is put away
+when the page has finished, failed, turned out to be a download or was given
+up for another. On Android the first word that a link was followed is the
+load's progress (`onProgressChanged`); `onPageStarted` comes only once the
+server has answered, which is too late for a slow server. A frame inside a
+page that loads slowly does not bring the spinner up.
+
+**Pull to refresh on iOS** is `UIRefreshControl` on the web view's scroll
+view. **Android** has no such view without an extra Java library (AndroidX),
+so werb teaches the page the gesture: after each page load the web view runs
+a short script in it (`PULL_SCRIPT` in `shell/mobile_android.rb`, 2.2 KB of
+JavaScript kept as text in the Ruby runtime). This was chosen over a touch
+listener in the dex because only the page knows what is scrollable under the
+finger: the script starts a pull only when the page and every element under
+the finger are scrolled to their very top, the finger goes down more than
+sideways, and nothing in the page has claimed the touch (a map, a slider) or
+opted out with CSS `overscroll-behavior`. It only listens (its listeners are
+passive), so scrolling is never slowed or blocked. While the finger pulls, a
+disc with a ring follows it; let go past the mark (about 140 points of
+travel) and the ring spins while the page asks for the address
+`werb:refresh`, which the runtime answers by loading the page again, once.
+Let go earlier and the disc goes away. The disc is drawn through
+`element.style`, which a content security policy does not forbid.
 
 ### Building the runtimes (maintainers)
 
@@ -289,6 +323,9 @@ on GitHub's runners. Screenshots are in `docs/screenshots/`.
 | iOS: cookies | a counter in a cookie went up across quitting and starting the app. (In the Simulator it also went on counting in a second sample app showing the same address, which was not looked into) |
 | iOS: web view process stopped | its process killed from the Mac: the page loaded again |
 | iOS: pull to refresh, rotation | one pull, one reload; rotated without reloading (`ios-rotated.png`) |
+| Loading spinner, iOS | slow test page (3 s): spinner in the middle about 0.4 s after the tap, gone when the page came, in light and dark mode (`ios-loading-spinner.png`, `-dark.png`); none for a fast page; gone when a slow link became a download; none left after a failed page; none during pull to refresh |
+| Loading spinner, Android | the same slow page: spinner after the delay, gone when the page came, light and dark (`android-loading-spinner.png`, `-dark.png`); none for a fast page; none left after a failed page, a load given up for another, or a slow download; a slow frame inside the page shows none; `loading: false` shows none |
+| Pull to refresh, Android | one pull: the disc follows the finger, spins, and the server counted exactly one more load (`android-pull-to-refresh.png`, `-loading.png`); a short pull, a pull with the page scrolled down, and a pull inside a scrolled container of the page's own did not reload; also seen in dark mode |
 | Android: camera | Android's prompt, then a video track (`android-camera-permission.png`) |
 | Android: file chooser, download, `mailto:` | file chosen and read by the page; file in Downloads; Gmail opened (`android-file-chosen.png`, `android-download.png`, `android-mailto.png`) |
 | Android: `prompt()` | Android's dialog; the page received the text (`android-prompt.png`) |
@@ -314,6 +351,8 @@ on GitHub's runners. Screenshots are in `docs/screenshots/`.
   web view could not be removed to try it.
 - **Android launcher masks:** the adaptive icon was seen in the launcher's
   one shape; other shapes and the themed (monochrome) icon were not looked at.
+- **The spinner lets touches through:** so made on both systems (not a thing to tap on Android, no user interaction on iOS), not tried by tapping under it. On iOS a load given up by the user (swipe back while loading) was not tried, and `loading: false` was checked on Android only.
+- **Pull to refresh on Android** is seen on the emulator's WebView only (Android 16); real pages with their own pull gestures, and pages with `edge_to_edge: true`, were not tried. Back on the "could not be reached" page stays on it, and Back while the very first link is still loading leaves the app: both as before this work.
 - **`edge_to_edge: true` on its own** was looked at on Android only.
 - **iOS `mailto:` and `tel:`:** the Simulator has no Mail or Phone; `sms:` went through the same code.
 - **Simulators on Intel Macs:** no runtime.

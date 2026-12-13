@@ -76,6 +76,7 @@ module Droid
   ffi_callback :java_event2, [:ptr, :ptr, :ptr, :ptr], :void
   ffi_callback :java_event3, [:ptr, :ptr, :ptr, :ptr, :ptr], :void
   ffi_callback :java_question3, [:ptr, :ptr, :ptr, :ptr, :ptr], :bool
+  ffi_callback :java_progress, [:ptr, :ptr, :ptr, :int], :void
   ffi_callback :java_result, [:ptr, :ptr, :int, :int, :ptr], :void
   ffi_callback :java_answer, [:ptr, :ptr, :int, :ptr, :ptr], :void
   ffi_callback :java_download, [:ptr, :ptr, :ptr, :ptr, :ptr, :ptr, :long], :void
@@ -83,6 +84,7 @@ module Droid
   attach_function :event2_address, :tsearch, [:java_event2, :pointer, :pointer], :pointer
   attach_function :event1_address, :tsearch, [:java_event1, :pointer, :pointer], :pointer
   attach_function :event3_address, :tsearch, [:java_event3, :pointer, :pointer], :pointer
+  attach_function :progress_address, :tsearch, [:java_progress, :pointer, :pointer], :pointer
   attach_function :question3_address, :tsearch, [:java_question3, :pointer, :pointer], :pointer
   attach_function :result_address, :tsearch, [:java_result, :pointer, :pointer], :pointer
   attach_function :answer_address, :tsearch, [:java_answer, :pointer, :pointer], :pointer
@@ -220,6 +222,12 @@ $background = ""
 $status_bar = ""
 $edge_to_edge = false
 $resources = ""
+$pull_to_refresh = false # app.mobile pull_to_refresh:
+$refreshing = false      # the page was pulled down and is loading again
+$loading = true          # app.mobile loading:
+$spinner = nil
+$spinning = false        # the spinner is on its way in, or showing
+$past_first = false      # the first page is up, or has failed
 
 def log(text) = Droid.__android_log_write(4, "werb", text)
 
@@ -473,11 +481,62 @@ def origin_of(url) = (url.split("/")[0, 3] || []).join("/")
 # A page may ask for the camera, microphone or position only when it is the app's own.
 def own_page?(origin) = origin_of(origin) == origin_of($app_url)
 
+# ── pulling the page down to load it again (app.mobile pull_to_refresh: true) ──
+
+# Android has no view for this (the usual one is an extra library in Java),
+# so the page itself is taught the gesture: after every page load the web
+# view runs these lines of JavaScript in it. They watch the finger without
+# taking any touch away from the page. A pull counts only when it starts
+# with the page, and everything scrollable under the finger, at the very
+# top, goes down more than sideways, and nothing in the page has claimed the
+# touch (a map, a slider) or opted out (CSS overscroll-behavior). While the
+# finger pulls, a small disc with a turning ring follows it; let go beyond
+# the mark and the ring spins while the page asks for the address
+# "werb:refresh", which link_followed below answers by loading the page
+# again. The disc goes with the old page when the new one arrives.
+# (It is drawn through element.style, which a page's content security
+# policy cannot forbid.)
+PULL_SCRIPT = "(function(){if(window.__werbPull)return;window.__werbPull=1;" \
+  "var y0=null,x0=0,p=0,busy=false,disc=null,ring=null,MARK=64,MAX=110;" \
+  "function top(t){var d=document,r=d.documentElement,b=d.body;" \
+  "if((window.scrollY||r.scrollTop||(b?b.scrollTop:0))>0)return false;" \
+  "for(var e=t;e&&e.nodeType===1;e=e.parentNode){if(e.scrollTop>0)return false;" \
+  "var o=getComputedStyle(e).overscrollBehaviorY;if(o&&o!=='auto')return false}return true}" \
+  "function make(){var dark=window.matchMedia&&matchMedia('(prefers-color-scheme: dark)').matches;" \
+  "disc=document.createElement('div');ring=document.createElement('div');var s=disc.style,q=ring.style;" \
+  "s.position='fixed';s.left='50%';s.top='-44px';s.width=s.height='40px';s.marginLeft='-20px';s.borderRadius='50%';" \
+  "s.background=dark?'#2c2c2e':'#fff';s.boxShadow='0 2px 8px rgba(0,0,0,.3)';s.zIndex='2147483647';s.pointerEvents='none';s.boxSizing='border-box';" \
+  "q.width=q.height='20px';q.margin='10px';q.boxSizing='border-box';q.borderRadius='50%';" \
+  "q.border='3px solid '+(dark?'#8ab4f8':'#1a73e8');q.borderTopColor='transparent';" \
+  "disc.appendChild(ring);document.documentElement.appendChild(disc)}" \
+  "function place(){if(!disc)make();disc.style.transform='translateY('+p+'px)';disc.style.opacity=Math.min(1,p/MARK);" \
+  "ring.style.transform='rotate('+p*4+'deg)';ring.style.opacity=p>=MARK?1:.5}" \
+  "function away(){y0=null;p=0;busy=false;if(disc){disc.remove();disc=ring=null}}" \
+  "addEventListener('touchstart',function(e){if(busy)return;" \
+  "if(e.touches.length!==1||!top(e.target)){y0=null;return}y0=e.touches[0].clientY;x0=e.touches[0].clientX;p=0},{passive:true});" \
+  "addEventListener('touchmove',function(e){if(busy||y0===null)return;var dy=e.touches[0].clientY-y0,dx=e.touches[0].clientX-x0;" \
+  "if(e.defaultPrevented||e.touches.length!==1||(!p&&(dy<=0||Math.abs(dx)>dy))||window.scrollY>0){away();return}" \
+  "p=Math.max(0,Math.min(MAX,(dy-12)/2));place()},{passive:true});" \
+  "function end(){if(busy||y0===null)return;y0=null;if(p<MARK){away();return}" \
+  "busy=true;p=MARK;place();ring.style.opacity=1;" \
+  "if(ring.animate)ring.animate([{transform:'rotate(0deg)'},{transform:'rotate(360deg)'}],{duration:700,iterations:Infinity});" \
+  "setTimeout(away,15000);location.href='werb:refresh'}" \
+  "addEventListener('touchend',end,{passive:true});addEventListener('touchcancel',away,{passive:true})})()"
+
 # A link was followed. Web addresses stay in the web view; anything else
 # (mailto:, tel:, a map, another app's own links) goes to the system.
 def link_followed(jni, pages, view, request)
   url = java_string(java_object(request, "getUrl", "()Landroid/net/Uri;"))
   return false if web_address?(url)
+
+  # The page was pulled down (PULL_SCRIPT): load it again, once.
+  if url == "werb:refresh"
+    if $pull_to_refresh && !$refreshing && java_yes?(request, "isForMainFrame", "()Z")
+      $refreshing = true
+      java_void($webview, "reload", "()V")
+    end
+    return true
+  end
 
   object0(java_text(url))
   address = java_static("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;")
@@ -490,9 +549,62 @@ def link_followed(jni, pages, view, request)
   true
 end
 
+# ── the spinner in the middle of the screen while a page loads ──
+
+# A page is loading. Android's own spinner is made visible, but stays
+# see-through for 0.3 s: a page that is there at once shows none. Not for
+# the first page (the splash has its own progress), and not while the page
+# was pulled down to load again (the disc at the top is spinning).
+def loading_begun
+  return if $spinning || !$loading || !$past_first || $refreshing || $spinner == nil
+
+  $spinning = true
+  number0(0) # 0.0, as the bits of a float
+  java_void($spinner, "setAlpha", "(F)V")
+  number0(0) # visible
+  java_void($spinner, "setVisibility", "(I)V")
+  appearing = java_object($spinner, "animate", "()Landroid/view/ViewPropertyAnimator;")
+  number0(0x3f800000) # 1.0
+  java_object(appearing, "alpha", "(F)Landroid/view/ViewPropertyAnimator;")
+  number0(300)
+  java_object(appearing, "setStartDelay", "(J)Landroid/view/ViewPropertyAnimator;")
+  number0(120)
+  java_object(appearing, "setDuration", "(J)Landroid/view/ViewPropertyAnimator;")
+end
+
+# Android tells of a page in two ways. How far it has loaded (werb.Asks)
+# comes first, as soon as a link is followed or a form is sent; that the
+# page has started (werb.Pages) only once the server has answered. Reaching
+# 100 also ends the spinner, whatever else was or was not told.
+def progress_changed(jni, asks, view, percent)
+  percent >= 100 ? loading_over : loading_begun
+end
+
+def page_started(jni, pages, view, address, icon)
+  loading_begun
+end
+
+# The page is there, or has failed, or was given up: no spinner, shown or still to come.
+def loading_over
+  return if $spinner == nil || !$spinning
+
+  $spinning = false
+  java_void(java_object($spinner, "animate", "()Landroid/view/ViewPropertyAnimator;"), "cancel", "()V")
+  number0(8) # gone
+  java_void($spinner, "setVisibility", "(I)V")
+end
+
 def page_finished(jni, pages, view, address)
   url = ruby_text(address)
+  loading_over
+  $past_first = true
+  $refreshing = false
   remove_splash
+  if $pull_to_refresh
+    object0(java_text(PULL_SCRIPT))
+    object1(nil)
+    java_void(view, "evaluateJavascript", "(Ljava/lang/String;Landroid/webkit/ValueCallback;)V")
+  end
   page_loaded(url)
 end
 
@@ -500,6 +612,9 @@ end
 def page_failed(jni, pages, view, request, error)
   return unless java_yes?(request, "isForMainFrame", "()Z")
 
+  loading_over
+  $past_first = true
+  $refreshing = false
   reason = java_string(java_object(error, "getDescription", "()Ljava/lang/CharSequence;"))
   note "page failed: #{reason}"
   remove_splash
@@ -635,6 +750,7 @@ end
 # A link is a file to keep: Android's download manager fetches it into the
 # Downloads folder, signed in as the page is (its cookies go along).
 def download_asked(jni, downloads, address, agent, disposition, kind, length)
+  loading_over # the link was a file, not a page
   url = ruby_text(address)
   return toast("This kind of link cannot be downloaded.") unless url.start_with?("http")
 
@@ -730,10 +846,12 @@ def register_natives
   register($screen_class, "onActivityResult", "(IILandroid/content/Intent;)V", Droid.pointer_at(Droid.result_address(method(:file_chosen), Droid.calloc(1, 8), nil)))
   register($screen_class, "onRequestPermissionsResult", "(I[Ljava/lang/String;[I)V", Droid.pointer_at(Droid.answer_address(method(:permissions_answered), Droid.calloc(1, 8), nil)))
   register($pages_class, "shouldOverrideUrlLoading", "(#{view}#{request})Z", Droid.pointer_at(Droid.question2_address(method(:link_followed), Droid.calloc(1, 8), nil)))
+  register($pages_class, "onPageStarted", "(#{view}Ljava/lang/String;Landroid/graphics/Bitmap;)V", Droid.pointer_at(Droid.event3_address(method(:page_started), Droid.calloc(1, 8), nil)))
   register($pages_class, "onPageFinished", "(#{view}Ljava/lang/String;)V", Droid.pointer_at(Droid.event2_address(method(:page_finished), Droid.calloc(1, 8), nil)))
   register($pages_class, "onReceivedError", "(#{view}#{request}Landroid/webkit/WebResourceError;)V", Droid.pointer_at(Droid.event3_address(method(:page_failed), Droid.calloc(1, 8), nil)))
   register($pages_class, "onRenderProcessGone", "(#{view}Landroid/webkit/RenderProcessGoneDetail;)Z", Droid.pointer_at(Droid.question2_address(method(:renderer_gone), Droid.calloc(1, 8), nil)))
   register($asks_class, "onShowFileChooser", "(#{view}Landroid/webkit/ValueCallback;Landroid/webkit/WebChromeClient$FileChooserParams;)Z", Droid.pointer_at(Droid.question3_address(method(:file_asked), Droid.calloc(1, 8), nil)))
+  register($asks_class, "onProgressChanged", "(#{view}I)V", Droid.pointer_at(Droid.progress_address(method(:progress_changed), Droid.calloc(1, 8), nil)))
   register($asks_class, "onPermissionRequest", "(Landroid/webkit/PermissionRequest;)V", Droid.pointer_at(Droid.event1_address(method(:web_asked), Droid.calloc(1, 8), nil)))
   register($asks_class, "onGeolocationPermissionsShowPrompt", "(Ljava/lang/String;Landroid/webkit/GeolocationPermissions$Callback;)V", Droid.pointer_at(Droid.event2_address(method(:position_asked), Droid.calloc(1, 8), nil)))
   register($downloads_class, "onDownloadStart", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J)V", Droid.pointer_at(Droid.download_address(method(:download_asked), Droid.calloc(1, 8), nil)))
@@ -812,6 +930,34 @@ module Desktop
     status_bar = dark? ? "light" : "dark" if status_bar.empty?
     object0($webview)
     java_void(inner, "addView", "(Landroid/view/View;)V")
+    # Over the page, in its middle: Android's own turning circle, in the
+    # theme's colours (light or dark), unseen until a page takes its time
+    # (page_started). It is not something to tap, so touches reach the page.
+    $spinner = nil
+    if $loading
+      object0($activity_object)
+      $spinner = keep(java_new("android/widget/ProgressBar", "(Landroid/content/Context;)V"))
+      # Behind the ring, a disc of the mode's colour (white, or near black),
+      # lifted a little, so that it shows on any page.
+      disc = java_new("android/graphics/drawable/GradientDrawable", "()V")
+      number0(1) # an oval
+      java_void(disc, "setShape", "(I)V")
+      number0(dark? ? 0xff2c2c2e : 0xffffffff)
+      java_void(disc, "setColor", "(I)V")
+      object0(disc)
+      java_void($spinner, "setBackground", "(Landroid/graphics/drawable/Drawable;)V")
+      number0(0x41400000) # 12.0, as the bits of a float
+      java_void($spinner, "setElevation", "(F)V")
+      number0(8) # gone
+      java_void($spinner, "setVisibility", "(I)V")
+      number0(0xfffffffe) # as large as it is
+      number1(0xfffffffe)
+      Droid.set_number2($arguments, 17) # in the middle
+      place = java_new("android/widget/FrameLayout$LayoutParams", "(III)V")
+      object0($spinner)
+      object1(place)
+      java_void(inner, "addView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V")
+    end
     object0(inner)
     java_void(frame, "addView", "(Landroid/view/View;)V")
 
@@ -893,9 +1039,14 @@ module Desktop
   # A file's contents as base64 (for placing the icon inside the splash page).
   def self.file_base64(path) = [File.binread(path)].pack("m0")
 
-  # Pulling down to load the page again needs a view Android does not have
-  # built in; on Android the setting does nothing.
+  # app.mobile pull_to_refresh: true (see PULL_SCRIPT)
   def self.pull_to_refresh(wanted)
+    $pull_to_refresh = wanted
+  end
+
+  # app.mobile loading: false
+  def self.loading(wanted)
+    $loading = wanted
   end
 
   # Android already runs the loop that calls the methods above. Nothing to
@@ -932,6 +1083,9 @@ module Shell
     $splash_shown = false
     $requested = false
     $first_page = false
+    $past_first = false
+    $refreshing = false
+    $spinning = false
 
     callbacks = Droid.activity_callbacks(activity)
     root = Droid.calloc(1, 8)

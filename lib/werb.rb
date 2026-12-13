@@ -141,7 +141,8 @@ module Werb
     #   background:   the colour behind the status bar and while launching (default: the splash background)
     #   edge_to_edge: true to draw the page under the status bar and home indicator
     #                 (for pages that use env(safe-area-inset-top) themselves)
-    #   pull_to_refresh: true to load the page again when it is pulled down from its top (iOS)
+    #   pull_to_refresh: true to load the page again when it is pulled down from its top
+    #   loading:      false for no spinner in the middle of the screen while a page loads
     #   build:        the build number, when a store wants one beside the version
     def mobile(**options) = @mobile.merge!(options.to_h { |key, value| [key.to_s, value.is_a?(Symbol) ? value.to_s : value] })
 
@@ -292,14 +293,15 @@ module Werb
         problem("app.#{system} does not know #{unknown.first}: (it knows #{known.join(", ")})") unless unknown.empty?
       end
       mobile = data["mobile"] || {}
-      unknown = mobile.keys - %w[orientation status_bar background edge_to_edge pull_to_refresh build]
-      problem("app.mobile does not know #{unknown.first}: (it knows orientation, status_bar, background, edge_to_edge, pull_to_refresh, build)") unless unknown.empty?
+      unknown = mobile.keys - %w[orientation status_bar background edge_to_edge pull_to_refresh loading build]
+      problem("app.mobile does not know #{unknown.first}: (it knows orientation, status_bar, background, edge_to_edge, pull_to_refresh, loading, build)") unless unknown.empty?
       MOBILE_OPTIONS.each do |option, values|
         problem("app.mobile #{option}: must be #{values.map { ":#{_1}" }.join(", ")}") if mobile[option] && !values.include?(mobile[option])
       end
       problem("app.mobile background: must be a colour such as \"#0b1020\"") if mobile["background"] && !mobile["background"].to_s.match?(/\A#\h{6}\z/)
       problem("app.mobile edge_to_edge: must be true or false") unless [nil, true, false].include?(mobile["edge_to_edge"])
       problem("app.mobile pull_to_refresh: must be true or false") unless [nil, true, false].include?(mobile["pull_to_refresh"])
+      problem("app.mobile loading: must be true or false") unless [nil, true, false].include?(mobile["loading"])
       problem("app.mobile build: must be a whole number") if mobile["build"] && !mobile["build"].to_s.match?(/\A\d+\z/)
       self
     end

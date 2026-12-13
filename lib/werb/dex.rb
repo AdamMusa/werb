@@ -28,18 +28,22 @@ module Werb
         ["onRequestPermissionsResult", ["I", "[Ljava/lang/String;", "[I"], "V"]
       ] },
       # What the web view tells its owner about pages: a link was followed, a
-      # page finished or failed, the process drawing the page died.
+      # page started, finished or failed, the process drawing the page died.
       { name: "Lwerb/Pages;", parent: "Landroid/webkit/WebViewClient;", methods: [
         ["shouldOverrideUrlLoading", %w[Landroid/webkit/WebView; Landroid/webkit/WebResourceRequest;], "Z"],
+        ["onPageStarted", %w[Landroid/webkit/WebView; Ljava/lang/String; Landroid/graphics/Bitmap;], "V"],
         ["onPageFinished", %w[Landroid/webkit/WebView; Ljava/lang/String;], "V"],
         ["onReceivedError", %w[Landroid/webkit/WebView; Landroid/webkit/WebResourceRequest; Landroid/webkit/WebResourceError;], "V"],
         ["onRenderProcessGone", %w[Landroid/webkit/WebView; Landroid/webkit/RenderProcessGoneDetail;], "Z"]
       ] },
       # What a page asks of the app around it: a file to upload, the camera
-      # or microphone, the phone's position.
+      # or microphone, the phone's position. And how far a page has loaded:
+      # the first word Android gives that a link was followed (onPageStarted
+      # comes only when the server has answered).
       { name: "Lwerb/Asks;", parent: "Landroid/webkit/WebChromeClient;", methods: [
         ["onShowFileChooser", %w[Landroid/webkit/WebView; Landroid/webkit/ValueCallback; Landroid/webkit/WebChromeClient$FileChooserParams;], "Z"],
         ["onPermissionRequest", %w[Landroid/webkit/PermissionRequest;], "V"],
+        ["onProgressChanged", %w[Landroid/webkit/WebView; I], "V"],
         ["onGeolocationPermissionsShowPrompt", %w[Ljava/lang/String; Landroid/webkit/GeolocationPermissions$Callback;], "V"]
       ] },
       # A link that is a file to keep rather than a page to show.

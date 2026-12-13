@@ -360,10 +360,19 @@ class WerbTest < Minitest::Test
       assert config.validate!
       assert_includes config.to_conf, "mobile.status_bar=light\n"
       assert_includes config.to_conf, "mobile.edge_to_edge=true\n"
+      # Pull to refresh is asked for; the spinner while a page loads is there unless turned off.
+      refute_includes config.to_conf, "mobile.loading"
+      refute_includes config.to_conf, "mobile.pull_to_refresh"
+      config = configure(dir, %(  app.mobile pull_to_refresh: true, loading: false))
+      assert config.validate!
+      assert_includes config.to_conf, "mobile.pull_to_refresh=true\n"
+      assert_includes config.to_conf, "mobile.loading=off\n"
       { %(app.mobile orientation: :sideways) => /orientation: must be :portrait, :landscape, :all/,
         %(app.mobile status_bar: "pink") => /status_bar: must be/,
         %(app.mobile background: "navy") => /background: must be a colour/,
-        %(app.mobile colour: "navy") => /does not know colour/,
+        %(app.mobile colour: "navy") => /does not know colour: \(it knows .*pull_to_refresh, loading, build\)/,
+        %(app.mobile loading: "slow") => /loading: must be true or false/,
+        %(app.mobile pull_to_refresh: 1) => /pull_to_refresh: must be true or false/,
         %(app.icon ios: "public/missing.png") => /app.icon ios: was not found/ }.each do |line, message|
         error = assert_raises(Werb::Error) { configure(dir, "  #{line}").validate! }
         assert_match message, error.message
@@ -767,11 +776,47 @@ class WerbTest < Minitest::Test
     # Four classes, each a subclass of one of Android's own, whose methods are all native but the constructor.
     assert_equal 4, dex.byteslice(96, 4).unpack1("V")
     %w[Lwerb/Screen; Landroid/app/NativeActivity; Lwerb/Pages; Lwerb/Asks; Lwerb/Downloads; onShowFileChooser onDownloadStart].each { assert_includes dex, _1 }
+    # werb.Pages hears of a page starting (the spinner) as well as finishing and failing.
+    pages = Werb::Dex::CLASSES.find { _1[:name] == "Lwerb/Pages;" }
+    assert_equal %w[shouldOverrideUrlLoading onPageStarted onPageFinished onReceivedError onRenderProcessGone], pages[:methods].map(&:first)
+    assert_includes pages[:methods], ["onPageStarted", %w[Landroid/webkit/WebView; Ljava/lang/String; Landroid/graphics/Bitmap;], "V"]
+    %w[onPageStarted Landroid/graphics/Bitmap; onProgressChanged].each { assert_includes dex, _1 }
+    assert_includes Werb::Dex::CLASSES.find { _1[:name] == "Lwerb/Asks;" }[:methods], ["onProgressChanged", %w[Landroid/webkit/WebView; I], "V"]
     natives = Werb::Dex::CLASSES.sum { _1[:methods].size }
     assert_equal natives, dex.scan([0x81, 0x02, 0x00].pack("C*")).size, "every declared method is public and native, with no code"
     # The only instructions in the file: each constructor calls its parent's and returns.
     assert_equal 4, dex.scan(/\x70\x10..\x00\x00\x0e\x00/mn).size
     assert_operator dex.bytesize, :<, 4096
+  end
+
+  # What the phone runtimes are told, and that each system's runtime knows both settings.
+  def test_phone_runtimes_know_pull_to_refresh_and_loading
+    shared = File.read(File.join(ROOT, "shell/mobile.rb"))
+    assert_includes shared, %(Desktop.pull_to_refresh(identity.setting("mobile.pull_to_refresh", "") == "true"))
+    assert_includes shared, %(Desktop.loading(identity.setting("mobile.loading", "") != "off"))
+    assert_operator shared.index("Desktop.loading("), :<, shared.index("Desktop.open("), "the settings are known before the screen is made"
+    %w[mobile_ios.rb mobile_android.rb].each do |name|
+      runtime = File.read(File.join(ROOT, "shell", name))
+      ["def self.pull_to_refresh(wanted)", "def self.loading(wanted)", "def page_started(", "def loading_over"].each { assert_includes runtime, _1, name }
+      # The spinner is put away wherever a load can end: finished, failed, become a download.
+      assert_operator runtime.scan(/^\s+loading_over\b/).size, :>=, 3, name
+    end
+    android = File.read(File.join(ROOT, "shell/mobile_android.rb"))
+    # The gesture is JavaScript the runtime runs in each page: one piece of text, self-contained,
+    # that only listens (passive) and asks for the reload through an address the runtime answers.
+    script = eval(android[/^PULL_SCRIPT = (.*?)\n\n/m, 1]) # the lines of the Ruby string, joined
+    assert script.start_with?("(function(){if(window.__werbPull)return;") && script.end_with?("})()")
+    assert_equal 4, script.scan("{passive:true}").size
+    assert_equal 1, script.scan("location.href='werb:refresh'").size
+    refute_match(/preventDefault|"|\\|\n/, script)
+    assert_equal script.count("({["), script.count(")}]"), "brackets balance"
+    assert_includes android, %(if url == "werb:refresh")
+    if system("node", "--version", out: File::NULL, err: File::NULL)
+      Dir.mktmpdir do |dir|
+        File.write("#{dir}/pull.txt", script)
+        assert system("node", "-e", "new Function(require('fs').readFileSync(process.argv[1], 'utf8'))", "#{dir}/pull.txt"), "the script is not valid JavaScript"
+      end
+    end
   end
 
   # The promise of the project: every source file is Ruby.

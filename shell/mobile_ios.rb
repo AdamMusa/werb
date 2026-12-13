@@ -73,6 +73,8 @@ module ObjC
   attach_function :msg_pplp, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer, :long, :pointer], :pointer
   attach_function :msg_plp, :objc_msgSend, [:pointer, :pointer, :pointer, :long, :pointer], :pointer
   attach_function :msg_rect_p, :objc_msgSend, [:pointer, :pointer, :Rect, :pointer], :pointer
+  attach_function :msg_d, :objc_msgSend, [:pointer, :pointer, :double], :pointer
+  attach_function :msg_ppd, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer, :double], :pointer
   attach_function :msg_color, :objc_msgSend, [:pointer, :pointer, :double, :double, :double, :double], :pointer
 end
 
@@ -104,6 +106,11 @@ $waiting_alert = nil
 $download_file = nil
 $pull_to_refresh = false
 $refreshing = nil
+$loading = true      # app.mobile loading:
+$spinner = nil
+$spinner_plate = nil
+$scene_delegate = nil
+$past_first = false  # the first page is up, or has failed
 
 # Declares that a class made here answers what iOS asks of, say, a UISceneDelegate.
 def conforms(made_class, protocol)
@@ -133,6 +140,7 @@ def did_finish_launching(delegate, command, application, options) = true
 
 # iOS hands over the screen ("scene"): put a window on it, holding the web view.
 def scene_connected(delegate, command, scene, session, options)
+  $scene_delegate = delegate
   $window = ObjC.msg_p(ObjC.msg(objc_class("UIWindow"), selector("alloc")), selector("initWithWindowScene:"), scene)
   $controller = ObjC.msg(objc_class("RubyViewController"), selector("new"))
   $root_view = ObjC.msg($controller, selector("view"))
@@ -232,10 +240,67 @@ def remove_splash
   $splash_view = nil
 end
 
+# ── the spinner in the middle of the screen while a page loads ──
+
+# A page begins to load. If it is still loading in 0.3 s, iOS's own spinner
+# is shown over it (loading_is_slow); a page that is there at once shows none.
+# Not for the first page (the splash has its own progress), and not while
+# the page was pulled down to load again (that has its own spinner).
+def page_started(delegate, command, webview, navigation)
+  return if !$loading || !$past_first || $refreshing != nil || ObjC.msg_long(webview, selector("tag")) == 1
+
+  ObjC.msg_ppp(objc_class("NSObject"), selector("cancelPreviousPerformRequestsWithTarget:selector:object:"), delegate, selector("loadingIsSlow:"), nil)
+  ObjC.msg_ppd(delegate, selector("performSelector:withObject:afterDelay:"), selector("loadingIsSlow:"), nil, 0.3)
+end
+
+def loading_is_slow(delegate, command, nothing)
+  if $spinner == nil
+    # A small rounded plate of the system's frosted material, light or dark
+    # as the phone is, so that the spinner shows on any page; on it, iOS's
+    # large spinner (101), whose colour follows light and dark mode too.
+    material = ObjC.msg_l(objc_class("UIBlurEffect"), selector("effectWithStyle:"), 8)
+    $spinner_plate = ObjC.msg_p(ObjC.msg(objc_class("UIVisualEffectView"), selector("alloc")), selector("initWithEffect:"), material)
+    ObjC.msg_l($spinner_plate, selector("setUserInteractionEnabled:"), 0) # touches go to the page under it
+    ObjC.msg_l($spinner_plate, selector("setClipsToBounds:"), 1)
+    ObjC.msg_d(ObjC.msg($spinner_plate, selector("layer")), selector("setCornerRadius:"), 16.0)
+    ObjC.msg_l($spinner_plate, selector("setTranslatesAutoresizingMaskIntoConstraints:"), 0)
+    ObjC.msg_p($root_view, selector("addSubview:"), $spinner_plate)
+    pin($spinner_plate, $webview, "centerXAnchor")
+    pin($spinner_plate, $webview, "centerYAnchor")
+    ObjC.msg_l(ObjC.msg_d(ObjC.msg($spinner_plate, selector("widthAnchor")), selector("constraintEqualToConstant:"), 76.0), selector("setActive:"), 1)
+    ObjC.msg_l(ObjC.msg_d(ObjC.msg($spinner_plate, selector("heightAnchor")), selector("constraintEqualToConstant:"), 76.0), selector("setActive:"), 1)
+    $spinner = ObjC.msg_l(ObjC.msg(objc_class("UIActivityIndicatorView"), selector("alloc")), selector("initWithActivityIndicatorStyle:"), 101)
+    ObjC.msg_l($spinner, selector("setTranslatesAutoresizingMaskIntoConstraints:"), 0)
+    ObjC.msg_p(ObjC.msg($spinner_plate, selector("contentView")), selector("addSubview:"), $spinner)
+    pin($spinner, $spinner_plate, "centerXAnchor")
+    pin($spinner, $spinner_plate, "centerYAnchor")
+  end
+  ObjC.msg_l($spinner_plate, selector("setHidden:"), 0)
+  ObjC.msg($spinner, selector("startAnimating"))
+end
+
+# The page is there, or has failed, or was given up: no spinner, shown or still to come.
+def loading_over
+  return if $scene_delegate == nil
+
+  ObjC.msg_ppp(objc_class("NSObject"), selector("cancelPreviousPerformRequestsWithTarget:selector:object:"), $scene_delegate, selector("loadingIsSlow:"), nil)
+  return if $spinner == nil
+
+  ObjC.msg($spinner, selector("stopAnimating"))
+  ObjC.msg_l($spinner_plate, selector("setHidden:"), 1)
+end
+
+# A page that had begun to show could not be finished.
+def page_stopped(delegate, command, webview, navigation, error)
+  loading_over if ObjC.msg_long(webview, selector("tag")) != 1
+end
+
 def page_finished(delegate, command, webview, navigation)
   # The splash view is told apart by its tag (1); the app's web view has none.
   return if ObjC.msg_long(webview, selector("tag")) == 1
 
+  loading_over
+  $past_first = true
   url = ruby_string(ObjC.msg(ObjC.msg(webview, selector("URL")), selector("absoluteString")))
   remove_splash
   if $refreshing != nil
@@ -257,6 +322,10 @@ end
 
 # No network, or the server is away: say so, with a way to try again.
 def page_failed(delegate, command, webview, navigation, error)
+  if ObjC.msg_long(webview, selector("tag")) != 1
+    loading_over
+    $past_first = true
+  end
   # Not failures: a load that became a download (102), or was given up for another (-999).
   code = ObjC.msg_long(error, selector("code"))
   return if code == 102 || code == -999
@@ -388,6 +457,7 @@ def answer_arrived(delegate, command, webview, response, handler)
 end
 
 def download_began(delegate, command, webview, source, download)
+  loading_over
   ObjC.msg_p(download, selector("setDelegate:"), delegate)
 end
 
@@ -427,6 +497,7 @@ end
 # iOS has stopped the web view's own process (it does, to free memory, while
 # the app is in the background): the page is gone, so it is loaded again.
 def web_view_stopped(delegate, command, webview)
+  loading_over
   ObjC.msg(webview, selector("reload"))
 end
 
@@ -483,6 +554,9 @@ module Desktop
     # Named in the app's Info.plist (UISceneDelegateClassName), which is how iOS finds it.
     scene_class = ObjC.objc_allocateClassPair(objc_class("UIResponder"), "RubySceneDelegate", 0)
     ObjC.add_event3(scene_class, selector("scene:willConnectToSession:options:"), method(:scene_connected), "v@:@@@")
+    ObjC.add_event2(scene_class, selector("webView:didStartProvisionalNavigation:"), method(:page_started), "v@:@@")
+    ObjC.add_event1(scene_class, selector("loadingIsSlow:"), method(:loading_is_slow), "v@:@")
+    ObjC.add_event3(scene_class, selector("webView:didFailNavigation:withError:"), method(:page_stopped), "v@:@@@")
     ObjC.add_event2(scene_class, selector("webView:didFinishNavigation:"), method(:page_finished), "v@:@@")
     ObjC.add_event3(scene_class, selector("webView:didFailProvisionalNavigation:withError:"), method(:page_failed), "v@:@@@")
     ObjC.add_object4(scene_class, selector("webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:"), method(:page_wants_window), "@@:@@@@")
@@ -533,6 +607,11 @@ module Desktop
   # app.mobile pull_to_refresh: true
   def self.pull_to_refresh(wanted)
     $pull_to_refresh = wanted
+  end
+
+  # app.mobile loading: false
+  def self.loading(wanted)
+    $loading = wanted
   end
 
   # Hands the program to iOS, which runs it until the app is closed.
