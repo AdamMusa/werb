@@ -35,7 +35,7 @@ module Werb
         windows   --setup  --zip
         linux     --deb  --tar  --zip
         ios       --ipa  --zip (ios-simulator: --zip)
-        android   --apk
+        android   --apk  --aab (for Google Play)
 
       For example:  werb dist linux --deb --tar      werb dist all
     TEXT
@@ -335,7 +335,7 @@ module Werb
         "Linux   .deb" => "ready: made by werb itself",
         "Linux   .rpm" => tool("rpmbuild", "install rpm (apt install rpm · dnf install rpm-build · brew install rpm)"),
         "any     .zip .tar.gz" => "ready: made by werb itself",
-        "Android .apk" => "ready: made and signed by werb itself (your key: app.android keystore:)",
+        "Android .apk .aab" => "ready: made and signed by werb itself (your key: app.android keystore:)",
         "Android emulator/phone" => mobile_tool { Emulator.adb }&.then { "ready: uses #{_1}" } || "not available: `werb dev android` needs adb (Android SDK platform-tools); building does not",
         "iOS     .app .ipa" => host_mac ? "#{tool("codesign")} (your identity: app.ios identity:, profile:)" : "needs a Mac",
         "iOS     App Store icon" => host_mac ? (IOS.actool? ? "ready: uses Xcode's actool" : "not available: needs Xcode (without it the icon goes in as plain images)") : "needs a Mac",

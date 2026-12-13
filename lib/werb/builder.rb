@@ -12,7 +12,7 @@ module Werb
   class Builder
     # The package kinds each system can be built as; the first is the default.
     FORMATS = { "macos" => %w[dmg zip], "windows" => %w[setup zip], "linux" => %w[deb rpm tar zip],
-                "ios" => %w[ipa zip], "android" => %w[apk] }.freeze
+                "ios" => %w[ipa zip], "android" => %w[apk aab] }.freeze
 
     def self.formats_for(platform) = FORMATS.fetch(platform.split("-").first)
 

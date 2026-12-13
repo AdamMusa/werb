@@ -7,6 +7,7 @@ require "digest"
 require_relative "archive"
 require_relative "art"
 require_relative "dex"
+require_relative "bundle"
 
 module Werb
   # Assembles the Android app, an .apk, in plain Ruby: no Android SDK, no
@@ -282,12 +283,28 @@ module Werb
       end
 
       key, certificate = release? ? release_key : Android.debug_key
-      apk = Android.sign(*Android.zip(entries(package)), key, certificate)
+      manifest, resources, files = parts(package)
       folder = release? ? @dist : @output
       FileUtils.mkdir_p(folder)
-      destination = File.join(folder, release? ? "#{@config.name}-#{@config.version}-android.apk" : "#{@config.name}.apk")
-      File.binwrite(destination, apk)
-      release? ? { apk: destination } : { app: destination }
+      result = {}
+      # The .apk: what phones install. (Always made for a development build.)
+      if !release? || @formats.include?("apk")
+        entries = [["AndroidManifest.xml", Android.binary_xml(manifest), nil], ["resources.arsc", Android.resource_table(package, resources), 4]]
+        files.each do |path, data|
+          data = Android.binary_xml(data) if data.is_a?(Array) # an XML file, as its tree
+          entries << [path, data, path.end_with?(".so") ? 16_384 : (path.end_with?(".png") && path.start_with?("res/") ? 4 : nil)]
+        end
+        destination = File.join(folder, release? ? "#{@config.name}-#{@config.version}-android.apk" : "#{@config.name}.apk")
+        File.binwrite(destination, Android.sign(*Android.zip(entries), key, certificate))
+        result[release? ? :apk : :app] = destination
+      end
+      # The .aab: what Google Play takes, and makes the .apk files from.
+      if @formats.include?("aab")
+        destination = File.join(folder, "#{@config.name}-#{@config.version}-android.aab")
+        File.binwrite(destination, Bundle.write(package: package, manifest: manifest, resources: resources, files: files, key: key, certificate: certificate))
+        result[:aab] = destination
+      end
+      result
     end
 
     # A release is what `werb dist` makes: signed with the developer's key,
@@ -321,7 +338,10 @@ module Werb
                    "an old .jks is converted with: keytool -importkeystore -srckeystore old.jks -destkeystore release.p12 -deststoretype PKCS12"
     end
 
-    def entries(package)
+    # The app in parts, whatever it is then packed as: the manifest (as a
+    # tree), the resources, and every other file as [path, bytes] (an XML
+    # file as its tree).
+    def parts(package)
       settings = @config.shell_data.merge("url" => url)
       settings.delete("window")
       art.icon ? settings["icon"] = "icon.png" : settings.delete("icon")
@@ -331,20 +351,17 @@ module Werb
       settings["splash"] = settings["splash"].merge("image" => "splash.png") if image
 
       resources, files = resources_and_files
-      entries = [["AndroidManifest.xml", Android.binary_xml(manifest(package, resources)), nil],
-                 ["resources.arsc", Android.resource_table(package, resources), 4]]
-      files.each { |path, bytes| entries << [path, bytes, path.end_with?(".png") ? 4 : nil] }
-      entries << ["assets/icon.png", art.icon.resize(192).to_png, nil] if art.icon
-      entries << ["assets/splash.png", Image.read(File.binread(image)).then { _1.width > 512 ? _1.resize(512, 512 * _1.height / _1.width) : _1 }.to_png, nil] if image
-      entries << ["assets/werb.conf", Werb.conf(settings).b, nil]
-      entries << ["assets/splash.html", File.binread(html), nil] if html
+      files << ["assets/icon.png", art.icon.resize(192).to_png] if art.icon
+      files << ["assets/splash.png", Image.read(File.binread(image)).then { _1.width > 512 ? _1.resize(512, 512 * _1.height / _1.width) : _1 }.to_png] if image
+      files << ["assets/werb.conf", Werb.conf(settings).b]
+      files << ["assets/splash.html", File.binread(html)] if html
       # Declarations only, written by lib/werb/dex.rb: their methods are Ruby, in libwerb.so.
-      entries << ["classes.dex", Dex.write, nil]
-      # One .apk for every processor there is a runtime for: phones (arm64), and
+      files << ["classes.dex", Dex.write]
+      # One app for every processor there is a runtime for: phones (arm64), and
       # the emulators of Intel and AMD computers (x86_64).
       Werb.shell(@platform)
-      ABI.each { |platform, abi| entries << ["lib/#{abi}/libwerb.so", File.binread(Werb.shell_path(platform)), 16_384] if File.file?(Werb.shell_path(platform)) }
-      entries
+      ABI.each { |platform, abi| files << ["lib/#{abi}/libwerb.so", File.binread(Werb.shell_path(platform))] if File.file?(Werb.shell_path(platform)) }
+      [manifest(package, resources), resources, files]
     end
 
     def art = @art ||= Art.new(@config, "android")
@@ -385,7 +402,7 @@ module Werb
         layers = [["background", { "drawable" => ref.call("color", "icon_background") }, []],
                   ["foreground", { "drawable" => ref.call("mipmap", "icon_foreground") }, []]]
         layers << ["monochrome", { "drawable" => ref.call("mipmap", "icon_monochrome") }, []] if art.monochrome
-        files << ["res/mipmap-anydpi-v26/icon.xml", Android.binary_xml(["adaptive-icon", {}, layers])]
+        files << ["res/mipmap-anydpi-v26/icon.xml", ["adaptive-icon", {}, layers]]
         resources["mipmap"]["icon"][{ density: ANY_DENSITY, sdk: 26 }] = files.last.first
       end
 

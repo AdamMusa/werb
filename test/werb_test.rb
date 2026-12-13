@@ -690,6 +690,31 @@ class WerbTest < Minitest::Test
       refute_includes released, "debuggable".encode("UTF-16LE").b, "a release cannot be debugged"
       refute_includes released, "usesCleartextTraffic".encode("UTF-16LE").b
       assert_includes released, [8, 0, 0x10, 56].pack("vCCV")
+      # For Google Play: the same app as a bundle (.aab), with the manifest and resources in Google's encoding, signed as a .jar is.
+      both = builder(dir, "android-arm64", %w[apk aab]).build
+      assert_equal %w[apk aab], both.keys.map(&:to_s)
+      assert_equal "dist/Blue Whale-2.3.4-android.aab", both[:aab].delete_prefix("#{File.realpath(dir)}/")
+      bundle, = apk_files(File.binread(both[:aab]))
+      assert_equal (%w[BundleConfig.pb META-INF/MANIFEST.MF META-INF/WERB.RSA META-INF/WERB.SF base/assets.pb base/assets/icon.png base/assets/werb.conf base/dex/classes.dex
+                       base/lib/arm64-v8a/libwerb.so base/lib/x86_64/libwerb.so base/manifest/AndroidManifest.xml base/native.pb base/res/drawable-xxhdpi/splash_image.png
+                       base/res/mipmap-anydpi-v26/icon.xml base/resources.pb] + densities.flat_map { %W[base/res/mipmap-#{_1}/icon.png base/res/mipmap-#{_1}/icon_foreground.png] }).sort, bundle.keys.sort
+      %w[com.example.bluewhale werb.Screen android.permission.CAMERA 2.3.4 versionCode].each { assert_includes bundle["base/manifest/AndroidManifest.xml"][0], _1 }
+      refute_includes bundle["base/manifest/AndroidManifest.xml"][0], "debuggable"
+      %w[splash_background icon_foreground App res/mipmap-anydpi-v26/icon.xml].each { assert_includes bundle["base/resources.pb"][0], _1 }
+      # Which processor each folder of libraries is for: 3 is arm64-v8a, 5 is x86_64.
+      assert_equal "\n\x17\n\rlib/arm64-v8a\x12\x06\n\x04\n\x02\b\x03\n\x14\n\nlib/x86_64\x12\x06\n\x04\n\x02\b\x05".b, bundle["base/native.pb"][0]
+      # Every file's digest is in the list, and the list's signature is the release key's.
+      listed = bundle["META-INF/MANIFEST.MF"][0]
+      bundle.each do |name, (data, _)|
+        next if name.start_with?("META-INF/")
+
+        assert_includes listed.gsub("\r\n ", ""), "Name: #{name}\r\nSHA-256-Digest: #{[Digest::SHA256.digest(data)].pack("m0")}\r\n", name
+      end
+      assert_includes bundle["META-INF/WERB.SF"][0], "SHA-256-Digest-Manifest: #{[Digest::SHA256.digest(listed)].pack("m0")}"
+      signed = OpenSSL::PKCS7.new(bundle["META-INF/WERB.RSA"][0])
+      assert signed.verify([certificate], OpenSSL::X509::Store.new, bundle["META-INF/WERB.SF"][0], OpenSSL::PKCS7::NOVERIFY | OpenSSL::PKCS7::BINARY), "the bundle's signature does not verify"
+      assert_equal "/CN=Blue Whale Ltd", signed.certificates.first.subject.to_s
+      assert_match(/cannot be built as aab|Packages are made by/, assert_raises(Werb::Error) { Werb::CLI.new.run(%w[build android --aab]) }.message)
       # A release cannot point at this computer.
       File.write("#{dir}/config/werb.rb", %(Werb.configure do |app|\n  app.url = "http://localhost:3000"\n  app.android keystore: "release.p12", password: "secret"\nend\n))
       assert_match(/address on this computer/, assert_raises(Werb::Error) { builder(dir, "android-arm64", []).build }.message)
