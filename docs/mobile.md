@@ -165,7 +165,7 @@ Java. The runtimes are in the gem, already compiled, as on the desktop:
     shells/android-arm64/werb         Android phones, and emulators on Apple Silicon
     shells/android-x86_64/werb        Android emulators on Intel and AMD computers
 
-An Android app carries both Android runtimes (`lib/arm64-v8a`, `lib/x86_64`).
+A development .apk and the .aab carry both Android runtimes (`lib/arm64-v8a`, `lib/x86_64`). The release .apk carries arm64 only, which is what phones have; `app.android processors: %w[arm64 x86_64]` adds the other.
 Name, address, icon, splash and the mobile settings are data: `werb build`
 writes them to `werb.conf` inside the app and the runtime reads them when it
 starts. Nothing is compiled per app.

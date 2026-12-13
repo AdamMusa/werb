@@ -694,6 +694,13 @@ class WerbTest < Minitest::Test
       refute_includes released, "debuggable".encode("UTF-16LE").b, "a release cannot be debugged"
       refute_includes released, "usesCleartextTraffic".encode("UTF-16LE").b
       assert_includes released, [8, 0, 0x10, 56].pack("vCCV")
+      # The release .apk carries the runtime of phones only, which halves it; a setting adds the other.
+      assert_equal %w[lib/arm64-v8a/libwerb.so], apk_files(File.binread(release)).first.keys.grep(/\Alib\//)
+      assert_operator File.size(release), :<, 600_000
+      configure(dir, settings + %(\n  app.android keystore: "release.p12", password: "secret", processors: %w[arm64 x86_64]))
+      wide = builder(dir, "android-arm64", []).build[:apk]
+      assert_equal %w[lib/arm64-v8a/libwerb.so lib/x86_64/libwerb.so], apk_files(File.binread(wide)).first.keys.grep(/\Alib\//).sort
+      configure(dir, settings + %(\n  app.android keystore: "release.p12", password: "secret"))
       # For Google Play: the same app as a bundle (.aab), with the manifest and resources in Google's encoding, signed as a .jar is.
       both = builder(dir, "android-arm64", %w[apk aab]).build
       assert_equal %w[apk aab], both.keys.map(&:to_s)

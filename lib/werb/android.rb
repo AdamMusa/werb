@@ -291,6 +291,8 @@ module Werb
       if !release? || @formats.include?("apk")
         entries = [["AndroidManifest.xml", Android.binary_xml(manifest), nil], ["resources.arsc", Android.resource_table(package, resources), 4]]
         files.each do |path, data|
+          next if path.start_with?("lib/") && !apk_processors.include?(path.split("/")[1])
+
           data = Android.binary_xml(data) if data.is_a?(Array) # an XML file, as its tree
           entries << [path, data, path.end_with?(".so") ? 16_384 : (path.end_with?(".png") && path.start_with?("res/") ? 4 : nil)]
         end
@@ -311,6 +313,19 @@ module Werb
     # not debuggable. Anything else is a development build: signed with the
     # debug key, debuggable, and free to talk to a server on this computer.
     def release? = !@formats.empty?
+
+    # The processors whose runtime goes into the .apk. A development build
+    # carries both, so it runs on phones and on any emulator. A release .apk
+    # carries the one phones have (arm64), which halves it; name more with
+    # app.android processors: %w[arm64 x86_64]. (The .aab always carries
+    # both: Google Play hands each device only its own.)
+    def apk_processors
+      wanted = release? ? Array(signing["processors"] || "arm64").map(&:to_s) : %w[arm64 x86_64]
+      unknown = wanted - %w[arm64 x86_64]
+      raise Error, "#{CONFIG_PATH}: app.android processors: knows arm64 and x86_64 (not #{unknown.first})." unless unknown.empty?
+
+      wanted.map { ABI.fetch("android-#{_1}") }
+    end
     def debug_signed? = !release?
 
     private

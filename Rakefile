@@ -299,7 +299,7 @@ def in_release_sample
         app.icon "icon.png", background: "#0b1020"
         app.splash background: "#0b1020", color: "#ffffff"
         app.mobile build: 45
-        app.android keystore: "throwaway.p12", password: "throwaway"
+        app.android keystore: "throwaway.p12", password: "throwaway", processors: %w[arm64 x86_64] # x86_64 too: GitHub's emulator
         app.ios identity: "-" # ad hoc: proves the signing step; a real identity signs for iPhones
       end
     RUBY

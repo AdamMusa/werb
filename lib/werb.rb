@@ -165,6 +165,7 @@ module Werb
     def macos(**options) = @macos.merge!(options.transform_keys(&:to_s))
 
     # app.android keystore: "android/release.p12", password: ENV["ANDROID_KEYSTORE_PASSWORD"]
+    # app.android processors: %w[arm64 x86_64]   the release .apk also for x86_64 (emulators, some Chromebooks)
     def android(**options) = @android.merge!(options.transform_keys(&:to_s))
 
     def to_h
@@ -286,7 +287,7 @@ module Werb
         problem("app.permissions does not know #{name}: (it knows #{PERMISSIONS.join(", ")})") unless PERMISSIONS.include?(name)
         problem("app.permissions #{name}: needs the reason shown to the user, as text") if reason.to_s.strip.empty? || reason.to_s.match?(/[\r\n\0]/)
       end
-      { "ios" => %w[identity profile team sign], "macos" => %w[identity team notarize sign] }.each do |system, known|
+      { "ios" => %w[identity profile team sign], "macos" => %w[identity team notarize sign], "android" => %w[keystore password processors] }.each do |system, known|
         unknown = (data[system] || {}).keys - known
         problem("app.#{system} does not know #{unknown.first}: (it knows #{known.join(", ")})") unless unknown.empty?
       end
