@@ -17,6 +17,30 @@ the web view each operating system already has.
 
 ---
 
+## All of it
+
+This is everything you write to make your web app a desktop app:
+
+```ruby
+# werb.rb
+Werb.configure do |app|
+  app.name = "My App"
+  app.url  = "https://myapp.com"
+end
+```
+
+And everything you run:
+
+```bash
+werb dev     # see it in a desktop window
+werb dist    # get the installer to hand out
+```
+
+There is nothing else to learn. No new language, no API to call from your
+pages, no project to restructure. Your app keeps its routes, views, CSS and
+JavaScript exactly as they are; werb puts a native window around it and
+packages the result. Everything further down this page is optional.
+
 ## Highlights
 
 - **Pure Ruby, top to bottom.** The command-line tool, the packagers and the
