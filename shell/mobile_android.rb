@@ -146,6 +146,9 @@ $jni = nil
 $activity = nil
 $activity_object = nil
 $webview = nil
+$splash_view = nil
+$frame = nil
+$loading = false
 $input = nil
 $event = nil
 $timer = -1
@@ -311,22 +314,32 @@ end
 # Every 50 ms until the app's first page is up: has the page finished loading?
 # Without Java of our own there is nothing for the web view to call back, so
 # the shell asks.
+def remove_splash
+  return if $splash_view == nil
+
+  object0($splash_view)
+  java_void($frame, "removeView", "(Landroid/view/View;)V")
+  java_void($splash_view, "destroy", "()V")
+  $splash_view = nil
+end
+
+# Every 20 ms until the app's first page is up: has it finished loading?
+# Without Java of our own there is nothing for the web view to call back, so
+# the shell asks. "Finished" is the progress reaching 100 after having been
+# seen below it (before a page is asked for, it reads 100 too).
 def page_tick(fd, events, data)
   Droid.read(fd, $event, 8)
   $ticks += 1
-  return 1 if $ticks < 3 || java_number($webview, "getProgress", "()I") < 100
-
-  url = ruby_text(java_object($webview, "getUrl", "()Ljava/lang/String;"))
-  if !$splash_shown
-    page_loaded(url)
-    $ticks = 0
-  elsif url.start_with?("http")
-    # Back must not lead to the splash page.
-    java_void($webview, "clearHistory", "()V")
-    page_loaded(url)
+  progress = $requested ? java_number($webview, "getProgress", "()I") : 0
+  $loading = true if $requested && progress < 100
+  if $loading && progress >= 100
+    remove_splash
+    page_loaded(ruby_text(java_object($webview, "getUrl", "()Ljava/lang/String;")))
+    $first_page = true
   end
-  return 1 unless $first_page || $ticks > 1200
+  return 1 unless $first_page || $ticks > 3000
 
+  remove_splash
   Droid.close(fd)
   $timer = -1
   0 # done: stop calling
@@ -365,6 +378,8 @@ def activity_destroyed(activity, unused)
     Droid.close($timer)
     $timer = -1
   end
+  java_void($splash_view, "destroy", "()V") if $splash_view != nil
+  $splash_view = nil
   java_void($webview, "destroy", "()V") if $webview != nil
   $webview = nil
 end
@@ -404,7 +419,8 @@ module Desktop
     # The page stays clear of the status and navigation bars: the frame
     # around the web view takes their space, in the background colour.
     object0($activity_object)
-    frame = java_new("android/widget/FrameLayout", "(Landroid/content/Context;)V")
+    frame = keep(java_new("android/widget/FrameLayout", "(Landroid/content/Context;)V"))
+    $frame = frame
     unless edge_to_edge
       number0(1)
       java_void(frame, "setFitsSystemWindows", "(Z)V")
@@ -412,11 +428,30 @@ module Desktop
     if color_number(background) != -1
       number0(color_number(background))
       java_void(frame, "setBackgroundColor", "(I)V")
-      java_void($webview, "setBackgroundColor", "(I)V")
       status_bar = dark?(background) ? "light" : "dark" if status_bar.empty?
     end
     object0($webview)
     java_void(frame, "addView", "(Landroid/view/View;)V")
+
+    # The splash is a web view of its own, laid over the app's until the
+    # first page is up: the app loads behind it meanwhile, and the splash is
+    # never a page that Back leads to.
+    unless splash_html.empty?
+      object0($activity_object)
+      $splash_view = keep(java_new("android/webkit/WebView", "(Landroid/content/Context;)V"))
+      if color_number(background) != -1
+        number0(color_number(background))
+        java_void($splash_view, "setBackgroundColor", "(I)V")
+      end
+      object0(nil)
+      object1(java_text(splash_html))
+      object2(java_text("text/html"))
+      object3(java_text("utf-8"))
+      object4(nil)
+      java_void($splash_view, "loadDataWithBaseURL", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V")
+      object0($splash_view)
+      java_void(frame, "addView", "(Landroid/view/View;)V")
+    end
     object0(frame)
     java_void($activity_object, "setContentView", "(Landroid/view/View;)V")
 
@@ -428,26 +463,22 @@ module Desktop
       java_void(controller, "setSystemBarsAppearance", "(II)V") if controller != nil
     end
 
-    load_html(splash_html)
     watch_page
     note "window created"
   end
 
   def self.watch_page
     $ticks = 0
+    $loading = false
     $timer = Droid.timerfd_create(1, 0)
     every = Droid.Timer_new
-    Droid.Timer_set_every_nanoseconds(every, 50_000_000)
-    Droid.Timer_set_first_nanoseconds(every, 50_000_000)
+    Droid.Timer_set_every_nanoseconds(every, 20_000_000)
+    Droid.Timer_set_first_nanoseconds(every, 20_000_000)
     Droid.timerfd_settime($timer, 0, every, nil)
     Droid.watch_fd(Droid.ALooper_forThread, $timer, -2, 1, method(:page_tick), nil)
   end
 
   def self.load_url(url)
-    # The splash may have coloured the web view; a page that sets no
-    # background of its own expects white.
-    number0(0xffffffff)
-    java_void($webview, "setBackgroundColor", "(I)V")
     object0(java_text(url))
     java_void($webview, "loadUrl", "(Ljava/lang/String;)V")
   end
@@ -464,8 +495,11 @@ module Desktop
   # A file's contents as base64 (for placing the icon inside the splash page).
   def self.file_base64(path) = [File.binread(path)].pack("m0")
 
-  # Nothing to do: Android already runs the loop that calls the methods above.
+  # Android already runs the loop that calls the methods above. Nothing to
+  # wait for either: the splash lies over the app's web view, so the app is
+  # requested now.
   def self.run
+    page_loaded("about:blank")
   end
 end
 

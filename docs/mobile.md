@@ -91,7 +91,8 @@ The web view is tied to the safe area by Auto Layout, so the page stays
 clear of the notch and the home indicator; the colour around it is
 `background:`, else the page's own (`underPageBackgroundColor`, observed).
 The splash is a second web view laid over the first until the app's first
-page has loaded, so it is never a page one can swipe back to. `alert()` and
+page has loaded: the app is requested at once and loads behind it, and the
+splash is never a page one can swipe back to (`app.splash false`: no splash). `alert()` and
 `confirm()` show a `UIAlertController`; its buttons need "blocks", which Ruby
 builds as the small records they are, naming a Ruby callback. A link that
 asks for a new window opens in the same one. If the address cannot be
@@ -111,9 +112,10 @@ clear of the system bars, with Android's own `WebViewClient` and
 show). A `NativeActivity` draws its window itself; the shell hands the
 drawing back (`takeSurface(null)`) so that ordinary views appear. Keys and
 touches arrive in Ruby first and are passed on, except Back, which goes back
-a page while there is one. With no Java of our own there is nothing the web
-view can call back, so a 50 ms timer asks it whether the page has loaded,
-until the first page is up.
+a page while there is one. The splash is a second web view over the first,
+as on iOS. With no Java of our own there is nothing the web view can call
+back, so a 20 ms timer asks it whether the page has loaded, until the first
+page is up.
 
 `lib/werb/android.rb` assembles the `.apk` in Ruby: the binary
 AndroidManifest.xml, the resource table for the icon, the zip with the

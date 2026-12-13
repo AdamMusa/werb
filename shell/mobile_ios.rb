@@ -146,26 +146,31 @@ def scene_connected(delegate, command, scene, session, options)
   pin($webview, guide, "leadingAnchor")
   pin($webview, guide, "trailingAnchor")
 
-  # The splash is a web view of its own, laid over the app's until the first
-  # page is up: that way it is never a page one can swipe back to.
-  $splash_view = ObjC.msg_rect_p(ObjC.msg(objc_class("WKWebView"), selector("alloc")), selector("initWithFrame:configuration:"), ObjC.Rect_new, ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new")))
-  ObjC.msg_p($splash_view, selector("setNavigationDelegate:"), delegate)
-  # Until its page is drawn it shows the colour behind it, not a white sheet.
-  ObjC.msg_l($splash_view, selector("setOpaque:"), 0)
-  ObjC.msg_l($splash_view, selector("setTag:"), 1)
-  ObjC.msg_p($splash_view, selector("setBackgroundColor:"), background)
-  ObjC.msg_l($splash_view, selector("setTranslatesAutoresizingMaskIntoConstraints:"), 0)
-  ObjC.msg_l(ObjC.msg($splash_view, selector("scrollView")), selector("setContentInsetAdjustmentBehavior:"), 2)
-  ObjC.msg_p($root_view, selector("addSubview:"), $splash_view)
-  pin($splash_view, $root_view, "topAnchor")
-  pin($splash_view, $root_view, "bottomAnchor")
-  pin($splash_view, $root_view, "leadingAnchor")
-  pin($splash_view, $root_view, "trailingAnchor")
-  ObjC.msg_pp($splash_view, selector("loadHTMLString:baseURL:"), ns_string($splash_html), nil)
+  unless $splash_html.empty?
+    # The splash is a web view of its own, laid over the app's until the first
+    # page is up: the app loads behind it meanwhile, and the splash is never a
+    # page one can swipe back to.
+    $splash_view = ObjC.msg_rect_p(ObjC.msg(objc_class("WKWebView"), selector("alloc")), selector("initWithFrame:configuration:"), ObjC.Rect_new, ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new")))
+    ObjC.msg_p($splash_view, selector("setNavigationDelegate:"), delegate)
+    # Until its page is drawn it shows the colour behind it, not a white sheet.
+    ObjC.msg_l($splash_view, selector("setOpaque:"), 0)
+    ObjC.msg_l($splash_view, selector("setTag:"), 1)
+    ObjC.msg_p($splash_view, selector("setBackgroundColor:"), background)
+    ObjC.msg_l($splash_view, selector("setTranslatesAutoresizingMaskIntoConstraints:"), 0)
+    ObjC.msg_l(ObjC.msg($splash_view, selector("scrollView")), selector("setContentInsetAdjustmentBehavior:"), 2)
+    ObjC.msg_p($root_view, selector("addSubview:"), $splash_view)
+    pin($splash_view, $root_view, "topAnchor")
+    pin($splash_view, $root_view, "bottomAnchor")
+    pin($splash_view, $root_view, "leadingAnchor")
+    pin($splash_view, $root_view, "trailingAnchor")
+    ObjC.msg_pp($splash_view, selector("loadHTMLString:baseURL:"), ns_string($splash_html), nil)
+  end
 
   ObjC.msg_p($window, selector("setRootViewController:"), $controller)
   ObjC.msg($window, selector("makeKeyAndVisible"))
   note "window created"
+  # Nothing to wait for: the splash lies over the app's web view, so the app is requested now.
+  page_loaded("about:blank")
 end
 
 def remove_splash
@@ -177,7 +182,7 @@ end
 
 def page_finished(delegate, command, webview, navigation)
   # The splash view is told apart by its tag (1); the app's web view has none.
-  return page_loaded("about:blank") if ObjC.msg_long(webview, selector("tag")) == 1
+  return if ObjC.msg_long(webview, selector("tag")) == 1
 
   url = ruby_string(ObjC.msg(ObjC.msg(webview, selector("URL")), selector("absoluteString")))
   remove_splash
