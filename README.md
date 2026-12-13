@@ -92,14 +92,14 @@ their own interface), and Electron brings its own.
 | | Launch to page loaded | werb is | Memory, the app itself | Memory, with the web engine | werb uses |
 |---|---:|---:|---:|---:|---:|
 | **werb** | **1046 ms** (1011–1153) | — | **24 MB** ² | **145 MB** | — |
-| Tauri 2 | 1170 ms (1061–1467) | 1.12× faster | 27 MB | 149 MB | 3% less |
-| Rust (wry + tao) | 1360 ms (992–1807) | 1.30× faster | 25 MB | 151 MB | 4% less |
-| Flutter | 1489 ms (1142–2908) | 1.42× faster | 33 MB | 160 MB | 10% less |
-| Ruflet | 1525 ms (1347–1591) | 1.46× faster | 78 MB | 205 MB ¹ | 29% less |
-| Electron | 1598 ms (1312–2031) | 1.53× faster | 41 MB | 215 MB | 32% less |
+| Tauri 2 | 1170 ms (1061–1467) | 1.12× faster | 27 MB | 149 MB | 1.03× less |
+| Rust (wry + tao) | 1360 ms (992–1807) | 1.30× faster | 25 MB | 151 MB | 1.04× less |
+| Flutter | 1489 ms (1142–2908) | 1.42× faster | 33 MB | 160 MB | 1.11× less |
+| Ruflet | 1525 ms (1347–1591) | 1.46× faster | 78 MB | 205 MB ¹ | 1.41× less |
+| Electron | 1598 ms (1312–2031) | 1.53× faster | 41 MB | 215 MB | 1.48× less |
 
 *werb is … faster* compares median start-up times; *werb uses … less* compares
-memory with the web engine.
+memory with the web engine (Electron's 215 MB is 1.48 times werb's 145 MB).
 *Launch to page loaded*: median (range) of five runs, from opening the app to
 its "page finished loading" event; the page comes over the internet.
 *Memory*: what macOS charges each process (`phys_footprint`, the figure
