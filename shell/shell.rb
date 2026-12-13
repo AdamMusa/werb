@@ -114,32 +114,6 @@ def data_folder(identifier)
   "#{base}/#{identifier}"
 end
 
-# Bundled app: start the Ruby that travels with the app on the server that
-# travels with it, on a free local port. werb_boot.rb does the rest: it makes
-# the data folder and writes the log there.
-def start_bundled(identity, resources)
-  data = data_folder((identity.settings["identifier"] || ""))
-  port = Desktop.free_port
-  log = "#{data}/server.log"
-  windows = RUBY_PLATFORM.include?("mingw")
-  ruby = "#{resources}/ruby"
-  program = windows ? "#{ruby}/bin/rubyw.exe" : "#{ruby}/bin/ruby"
-  # RubyGems is left out at first, so that nothing a developer's terminal may
-  # have set (a Gemfile, a gem folder) is looked at; werb_boot.rb sets its own.
-  environment = { "RUBYLIB" => "#{ruby}/#{(identity.settings["ruby.lib"] || "")}#{windows ? ";" : ":"}#{ruby}/#{(identity.settings["ruby.arch"] || "")}",
-                  "LD_LIBRARY_PATH" => "#{ruby}/lib", "RUBYOPT" => "--disable-gems -rwerb_watch" }
-  server = 0
-  if File.exist?(program)
-    server = Process.spawn(environment, program, "#{resources}/werb_boot.rb", data, port.to_s, Process.pid.to_s,
-                           chdir: "#{resources}/app", out: File::NULL, err: File::NULL)
-  end
-  open_window(identity)
-  $server_log_tail = true
-  Desktop.stop_with_shell(server, "")
-  failure = identity.failure_page + "<p>The full log is at <code>#{escape(log)}</code></p>"
-  Desktop.show_when_listening("http://127.0.0.1:#{port}/", port, server, failure, log)
-end
-
 def open_window(identity)
   Desktop.open(identity.name, identity.width, identity.height, identity.icon_path, identity.splash_page)
 end
@@ -160,21 +134,44 @@ if RUBY_PLATFORM.include?("mingw")
   end
 end
 
+# What the window shows: an address (a hosted app), or a server started on
+# this computer (a bundled app's own, or the Rails app in a folder).
+address = ""
+failure = ""
+log = ""
+pid_file = ""
+port = 0
+server = 0
 if target.nil? && File.exist?(bundled)
   identity = Identity.new(resources, bundled, "Rails")
   if (identity.settings["bundle"] || "") == "on"
-    start_bundled(identity, resources)
+    # Bundled app: start the Ruby that travels with the app on the server that
+    # travels with it, on a free local port. werb_boot.rb does the rest: it
+    # makes the data folder and writes the log there.
+    data = data_folder(identity.settings["identifier"] || "")
+    port = Desktop.free_port
+    log = "#{data}/server.log"
+    windows = RUBY_PLATFORM.include?("mingw")
+    ruby = "#{resources}/ruby"
+    program = windows ? "#{ruby}/bin/rubyw.exe" : "#{ruby}/bin/ruby"
+    # RubyGems is left out at first, so that nothing a developer's terminal may
+    # have set (a Gemfile, a gem folder) is looked at; werb_boot.rb sets its own.
+    environment = { "RUBYLIB" => "#{ruby}/#{identity.settings["ruby.lib"] || ""}#{windows ? ";" : ":"}#{ruby}/#{identity.settings["ruby.arch"] || ""}",
+                    "LD_LIBRARY_PATH" => "#{ruby}/lib", "RUBYOPT" => "--disable-gems -rwerb_watch" }
+    if File.exist?(program)
+      server = Process.spawn(environment, program, "#{resources}/werb_boot.rb", data, port.to_s, Process.pid.to_s,
+                             chdir: "#{resources}/app", out: File::NULL, err: File::NULL)
+    end
+    $server_log_tail = true
+    address = "http://127.0.0.1:#{port}/"
+    failure = identity.failure_page + "<p>The full log is at <code>#{escape(log)}</code></p>"
   else
-    open_window(identity)
-    Desktop.show(identity.url)
+    address = identity.url
   end
-  Desktop.run
 elsif target && (target.start_with?("https://") || target.start_with?("http://"))
   host = target.split("/")[2] || "Rails"
   identity = Identity.new(".", handoff || "config/desktop.conf", host)
-  open_window(identity)
-  Desktop.show(target)
-  Desktop.run
+  address = target
 else
   dir = target || "."
   unless File.exist?(File.join(dir, "bin/rails"))
@@ -190,17 +187,24 @@ else
   if RUBY_PLATFORM.include?("mingw")
     # Windows cannot run bin/rails by itself; rubyw is Ruby without a console window.
     begin
-      rails = Process.spawn("rubyw", "bin/rails", "server", "-b", "127.0.0.1", "-p", port.to_s, "-P", pid_file, chdir: dir, out: File::NULL, err: log)
+      server = Process.spawn("rubyw", "bin/rails", "server", "-b", "127.0.0.1", "-p", port.to_s, "-P", pid_file, chdir: dir, out: File::NULL, err: log)
     rescue StandardError
       Desktop.alert("Rails", "Ruby was not found on this computer, so the app cannot start. Install Ruby and try again.")
       exit 1
     end
   else
-    rails = Process.spawn("bin/rails", "server", "-b", "127.0.0.1", "-p", port.to_s, "-P", pid_file, chdir: dir, out: File::NULL, err: log)
+    server = Process.spawn("bin/rails", "server", "-b", "127.0.0.1", "-p", port.to_s, "-P", pid_file, chdir: dir, out: File::NULL, err: log)
   end
   identity = Identity.new(dir, handoff || File.join(dir, "config/desktop.conf"), titleize(File.basename(File.expand_path(dir))))
-  open_window(identity)
-  Desktop.stop_with_shell(rails, pid_file)
-  Desktop.show_when_listening("http://localhost:#{port}#{start}", port, rails, identity.failure_page, log)
-  Desktop.run
+  address = "http://localhost:#{port}#{start}"
+  failure = identity.failure_page
 end
+
+open_window(identity)
+if port == 0
+  Desktop.show(address)
+else
+  Desktop.stop_with_shell(server, pid_file)
+  Desktop.show_when_listening(address, port, server, failure, log)
+end
+Desktop.run
