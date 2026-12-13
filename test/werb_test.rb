@@ -305,6 +305,32 @@ class WerbTest < Minitest::Test
     end
   end
 
+  def test_configure_reports_readiness
+    in_app do
+      out, = capture_io { Werb::CLI.new.run(%w[configure --check]) }
+      assert_match(/#{Werb.platform}\s+ready — shipped with the gem/, out)
+      assert_match(/Windows setup\s+ready — made by werb itself/, out)
+      assert_match(%r{config/werb\.rb  ready — Blue Whale 1\.0\.0}, out)
+      assert_match(/This computer is ready/, out)
+      File.write("config/werb.rb", "Werb.configure { |app| app.url = \"https://x.example.com\"; app.version = \"1\" }\n")
+      out, = capture_io { Werb::CLI.new.run(%w[configure --check]) }
+      assert_match(/needs attention — werb\.rb: app\.version must be three numbers/, out)
+    end
+  end
+
+  def test_a_runtime_compiled_here_fills_in_for_a_missing_one
+    Dir.mktmpdir do |dir|
+      old_home, old_shells = ENV["WERB_HOME"], ENV["WERB_SHELLS"]
+      ENV["WERB_HOME"], ENV["WERB_SHELLS"] = "#{dir}/home", "#{dir}/none"
+      refute File.file?(Werb.shell_path("linux-x86_64"))
+      FileUtils.mkdir_p("#{dir}/home/shells/linux-x86_64")
+      File.write("#{dir}/home/shells/linux-x86_64/werb", "x")
+      assert_equal "#{dir}/home/shells/linux-x86_64/werb", Werb.shell_path("linux-x86_64")
+    ensure
+      ENV["WERB_HOME"], ENV["WERB_SHELLS"] = old_home, old_shells
+    end
+  end
+
   def test_shells_are_programs_for_their_systems
     starts = { "macos" => "\xCF\xFA\xED\xFE".b, "linux" => "\x7FELF".b, "windows" => "MZ".b, "ios" => "\xCF\xFA\xED\xFE".b, "android" => "\x7FELF".b }
     refute_empty Werb.available_platforms

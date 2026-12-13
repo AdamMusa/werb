@@ -18,7 +18,9 @@ desc "Build the shell for this system into build/"
 task :shell do
   FileUtils.mkdir_p("build")
   output = WINDOWS ? "build/werb.exe" : "build/werb"
-  sh SPINEL, "shell/shell.rb", "-O", "z", "--gc=none", "-o", output
+  # SPINEL_CC names the C compiler Spinel drives, where the default one is too old for -Oz.
+  compiler = ENV["SPINEL_CC"] ? ["--cc=#{ENV["SPINEL_CC"]}"] : []
+  sh SPINEL, "shell/shell.rb", "-O", "z", "--gc=none", *compiler, "-o", output
   sh "strip", output
   puts "#{output}: #{File.size(output)} bytes"
 end

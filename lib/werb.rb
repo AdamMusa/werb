@@ -42,8 +42,19 @@ module Werb
     PLATFORMS.select { |platform| File.file?(shell_path(platform)) }
   end
 
+  # Where `werb configure` keeps Spinel and what it compiles on this machine.
+  def self.home = ENV["WERB_HOME"] || File.join(Dir.home, ".werb")
+
+  # The Spinel revision the runtime is written against.
+  SPINEL_REVISION = "a93fdcb7cf574757f514d56adebaddfe9810648e"
+
+  # A runtime comes from the gem; one compiled on this machine by
+  # `werb configure` fills in where the gem has none.
   def self.shell_path(platform)
-    File.join(shells_dir, platform, platform.start_with?("windows") ? "werb.exe" : "werb")
+    name = platform.start_with?("windows") ? "werb.exe" : "werb"
+    shipped = File.join(shells_dir, platform, name)
+    local = File.join(home, "shells", platform, name)
+    File.file?(shipped) || !File.file?(local) ? shipped : local
   end
 
   def self.shell(platform = self.platform)
@@ -51,7 +62,7 @@ module Werb
     return path if File.file?(path)
 
     available = available_platforms
-    raise Error, "No shell for #{platform} in this version of the gem (available: #{available.empty? ? "none" : available.join(", ")})."
+    raise Error, "No runtime for #{platform} in this version of the gem (available: #{available.empty? ? "none" : available.join(", ")}). `werb configure` can compile one on a #{platform.split("-").first} machine."
   end
 
   # "windows" → "windows-x86_64"; "all" → every platform a shell exists for.

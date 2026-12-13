@@ -2,67 +2,132 @@
 
 # werb
 
-**Your Rails app, as a desktop app. Written in Ruby, all the way down.**
+**Ship your Ruby web app as a native app.**
 
-No Electron. No Tauri. No Rust or C to install, read or write.<br>
-One gem, three commands, and an app under half a megabyte.
+A cross-platform webview runtime in pure Ruby — half a megabyte, no Electron, no Rust.
 
-`macOS` · `Windows` · `Linux`
+Werb takes a Ruby web app — Rails, Sinatra, anything on Rack — and makes it a
+native app for macOS, Windows and Linux. Its runtime is Ruby source compiled
+ahead of time by [Spinel](https://github.com/matz/spinel), and it renders with
+the web view each operating system already has.
+
+[Quick start](#quick-start) · [Benchmarks](#benchmarks) · [Configuration](#configuration) · [Packaging](#packaging) · [How it works](#how-it-works)
 
 </div>
 
 ---
 
+## Highlights
+
+- **Pure Ruby, top to bottom.** The command-line tool, the packagers and the
+  native runtime are all Ruby. There is no C, Rust, Go or JavaScript layer to
+  install, read or maintain, and a test in this repository keeps it that way.
+- **Half a megabyte.** The runtime is a single native program of about 0.5 MB.
+  No browser engine is bundled.
+- **No toolchain.** The compiled runtimes ship inside the gem. Building an app
+  is packaging, so it needs nothing but Ruby.
+- **Every system from one machine.** A Mac can produce the Windows installer
+  and the Linux packages, and the other way round.
+- **Ready to hand out.** `.dmg` for macOS, a Setup program for Windows,
+  `.deb` / `.rpm` / `.tar.gz` for Linux.
+- **Your app stays as it is.** Same views, CSS, JavaScript and Turbo.
+
+## Quick start
+
+**A new app**
+
+```bash
+gem install werb
+werb new my_app
+cd my_app
+bundle install
+werb dev
+```
+
+**An app you already have** — Rails, Sinatra, Hanami, Roda, any Rack app
+
 ```bash
 bundle add werb
 werb init --url https://app.example.com
-werb dist all
+werb dev        # try it in a desktop window
+werb dist all   # package it for every system
 ```
 
 ```text
-Packaged Demo App 1.0.0 for macos-arm64, showing https://app.example.com
-  build/macos-arm64/Demo App.app                    (0.5 MB)
-  dist/Demo App-1.0.0-macos-arm64.dmg               (0.3 MB)
-Packaged Demo App 1.0.0 for windows-x86_64, showing https://app.example.com
-  build/windows-x86_64/Demo App                     (0.6 MB)
-  dist/Demo App-1.0.0-windows-x86_64-setup.exe      (0.6 MB)
-Packaged Demo App 1.0.0 for linux-x86_64, showing https://app.example.com
-  build/linux-x86_64/demo-app                       (0.5 MB)
-  dist/demo-app_1.0.0_amd64.deb                     (0.3 MB)
+Packaged My App 1.0.0 for macos-arm64, showing https://app.example.com
+  build/macos-arm64/My App.app                    (0.5 MB)
+  dist/My App-1.0.0-macos-arm64.dmg               (0.3 MB)
+Packaged My App 1.0.0 for windows-x86_64, showing https://app.example.com
+  build/windows-x86_64/My App                     (0.6 MB)
+  dist/My App-1.0.0-windows-x86_64-setup.exe      (0.6 MB)
+Packaged My App 1.0.0 for linux-x86_64, showing https://app.example.com
+  build/linux-x86_64/my-app                       (0.5 MB)
+  dist/my-app_1.0.0_amd64.deb                     (0.3 MB)
 ```
 
-A disk image for macOS, a Setup program for Windows and a Debian package for
-Linux — all three made on one machine, with nothing installed but Ruby.
+## Benchmarks
 
-Your Rails app does not change. Same views, same CSS, same JavaScript, same Turbo.
+Six ways to put the same web app in a desktop window, measured the same way.
+Each app opens one 1200 × 800 window on <https://alkimist.dev/>, a production
+Rails app. Apple M2, macOS 27, five runs each after a warm-up, taken in
+rotation so that network swings fall on every tool alike.
 
-## Why
+### Footprint
 
-|  | werb | Tauri | Electron |
-|---|---|---|---|
-| Language you work in | **Ruby** | Rust + JavaScript | JavaScript |
-| Toolchain to install | **none** — shells ship in the gem | Rust, platform SDKs | Node |
-| Config | **`config/werb.rb`** | `tauri.conf.json` | `package.json` + scripts |
-| Bundles a browser | no — uses the one in the OS | no — uses the one in the OS | yes — Chromium |
-| Build for all three systems from one machine | **yes** | no | partly |
+| | App size | Download | Engines shipped inside | To build it you install |
+|---|---:|---:|---|---|
+| **werb** | **0.47 MB** | **0.24 MB** | none | Ruby |
+| Rust (wry + tao) | 0.72 MB | 0.35 MB | none | Rust, Xcode tools |
+| Tauri 2 | 3.2 MB | 1.3 MB | none | Rust, Node, Xcode tools |
+| Flutter | 38.8 MB | 15.5 MB | Flutter's own rendering engine | Flutter SDK, Xcode |
+| Ruflet | 82.5 MB | 32.3 MB | Flutter's engine and a Ruby runtime | Ruby, Flutter SDK, Xcode, CocoaPods |
+| Electron | 263.6 MB | 119.2 MB | a whole browser (Chromium) and Node | Node |
 
-### Measured
+All six draw the page with a web view; five of them use the one built into
+macOS (Flutter and Ruflet through a plugin, on top of the engine they ship for
+their own interface), and Electron brings its own. Werb is the smallest by a
+wide margin: about a third smaller than hand-written
+Rust, 7 times smaller than Tauri, 80 times smaller than Flutter and 560 times
+smaller than Electron.
 
-Same page, same Mac (Apple Silicon), smallest possible app in each tool.
+### Start-up and memory
 
-| Shell | Program size |
-|---|---|
-| **werb** | **467 KB** |
-| Hand-written Rust (wry + tao, no Tauri) | 845 KB |
-| Tauri | 3,204 KB |
+| | Launch to page loaded | Memory, the app itself | Memory, with the web engine |
+|---|---:|---:|---:|
+| **werb** | **905 ms** (880–948) | 28 MB | 145 MB |
+| Rust (wry + tao) | 927 ms (888–956) | 28 MB | 145 MB |
+| Tauri 2 | 950 ms (947–1004) | 27 MB | being re-measured ¹ |
+| Flutter | 1019 ms (1001–1390) | 32 MB | being re-measured ¹ |
+| Electron | 1056 ms (896–1168) | 43 MB | 216 MB |
+| Ruflet | 1222 ms (1200–1928) | 91 MB | 210 MB ² |
 
-Time to first page is the same for all three, about 0.45 s: at that point the
-operating system's web view is the cost, not the shell. Memory is the same story.
+*Launch to page loaded*: median (range), from starting the program to its
+"page finished loading" event; the page comes over the internet.
+*Memory*: what macOS charges each process (`phys_footprint`, the figure
+Activity Monitor shows), ten seconds after the page has loaded. *The app
+itself* is the tool's own process; *with the web engine* adds the processes
+that draw the page.
+
+**How to read this.** Werb, Rust and Tauri all draw with the same system web
+view, and once a page is on screen that web view is nearly all of the cost:
+the three are level on start-up and memory, within the run-to-run spread. What
+werb changes is everything around the web view — the size of what you ship,
+the toolchain you need, and the language you work in. Electron pays for
+carrying its own browser in both size and memory.
+
+¹ In the first run the Tauri and Flutter windows stayed blank behind other
+windows, which made them look lighter than they are. They are being measured
+again with the page drawn.<br>
+² Ruflet 0.0.23 did not build as published on this toolchain and needed local
+patches; its row is not reproducible from the released gems alone.
+
+Full method, raw numbers and every caveat: [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
+The harness is [benchmarks/harness.rb](benchmarks/harness.rb).
 
 ## On phones (experimental)
 
-The same app on iOS and Android, on the `mobile` branch: a Ruby shell
-compiled by Spinel, the system's own web view, nothing of your app inside.
+The same app on iOS and Android, on the `mobile` branch: the same Ruby
+runtime compiled by Spinel, the system web view, nothing of your app inside.
 
 ```bash
 werb dev ios              # in the iOS Simulator, served from this folder
@@ -73,81 +138,60 @@ Both show a page in the iOS Simulator and in an Android emulator. Signing
 for real devices needs your Apple and Android keys, and one decision about
 Android is open. [docs/mobile.md](docs/mobile.md) has all of it: how it
 works, what was checked, what was not.
+## Commands
 
-## How it works
+| Command | What it does |
+|---|---|
+| `werb new NAME` | Create a new app, ready to run: a small Sinatra app with its `werb.rb`. |
+| `werb init` | Add werb to the app in this folder. Detects Rails, Sinatra and Rack. Options: `--url`, `--name`, `--force`. |
+| `werb dev` | Start the app on this computer and open it in a desktop window. |
+| `werb preview` | Open the deployed address (`app.url`) in a desktop window, without building. |
+| `werb configure` | Set everything up and get this computer ready to build. `--check` only reports. |
+| `werb build [SYSTEMS]` | Assemble the app into `build/`. |
+| `werb dist [SYSTEMS] [PACKAGES]` | Build, then package for distribution into `dist/`. |
+
+`SYSTEMS` is any of `macos`, `windows`, `linux`, or `all`; none means the system
+you are on. A processor can be named too: `linux-arm64`, `macos-x86_64`.
+
+### `werb configure`
+
+Sets everything up and gets this computer ready to build. Run it once:
+
+```bash
+werb configure
+```
+
+It installs Spinel under `~/.werb`, compiles werb's runtime for this
+computer, and then reports what is ready:
 
 ```text
- config/werb.rb ──▶ werb dist ──▶  .dmg  ·  Setup.exe  ·  .deb
-                                                      │
-                                              ┌───────┴────────┐
-                                              │  native shell  │  ~0.5 MB, compiled Ruby
-                                              └───────┬────────┘
-                                                      │ opens a window
-                                              ┌───────┴────────┐
-                                              │  OS web view   │  WebKit · WebView2 · WebKitGTK
-                                              └───────┬────────┘
-                                                      ▼
-                                                your Rails app
+Spinel (compiles werb's Ruby runtime to a native program):
+  ready — ~/.werb/spinel/spinel
+Runtimes (the compiled program inside every app):
+  macos-arm64      ready — shipped with the gem, 456 KB
+  windows-x86_64   ready — shipped with the gem, 457 KB
+  linux-x86_64     ready — shipped with the gem, 522 KB
+  …
+Packages `werb dist` can make here:
+  macOS   .dmg           ready — uses hdiutil
+  Windows setup          ready — made by werb itself
+  Linux   .deb           ready — made by werb itself
+  Linux   .rpm           not available — install rpm
+Settings:
+  config/werb.rb  ready — My App 1.0.0
+
+This computer is ready: `werb dev`, `werb build`, `werb dist`.
 ```
 
-The shell is Ruby source compiled to a native program by
-[Spinel](https://github.com/matz/spinel). It talks to each operating system
-directly from Ruby — the Objective-C runtime on macOS, Win32 and COM on Windows,
-GTK on Linux. There is no C or Rust layer in between.
-
-The compiled shells travel inside the gem, so building an app is only packaging:
-copy the shell, write the settings, make the icon. That is why a Mac can build
-the Windows and Linux apps too.
-
-## Getting started
-
-**1. Add the gem**
-
-```bash
-bundle add werb
-```
-
-**2. Create the config**
-
-```bash
-werb init --url https://app.example.com
-```
-
-This writes `config/werb.rb`, guessing the app's name from your Rails
-application and picking up `public/icon.png` if it exists.
-
-**3. Try it**
-
-```bash
-werb dev
-```
-
-Starts `bin/rails server` from this folder on a free port and opens it in a
-desktop window. Closing the window stops the server.
-
-**4. Build it**
-
-```bash
-werb build
-```
-
-The app itself lands in `build/`, ready to run.
-
-**5. Package it**
-
-```bash
-werb dist
-```
-
-The file you hand to your users lands in `dist/`.
+`werb configure --check` prints the report without setting anything up.
 
 ## Configuration
 
-Everything about the desktop app lives in one file. It is plain Ruby, loaded on
-its own without booting Rails — so it can read `ENV` or branch however you like.
+Everything about the desktop app lives in one Ruby file: `config/werb.rb` in a
+Rails app, `werb.rb` at the top of any other. It is loaded on its own, without
+booting your app, so it can read `ENV` or branch however you like.
 
 ```ruby
-# config/werb.rb
 Werb.configure do |app|
   app.name       = "Alkimist"
   app.url        = "https://app.example.com"
@@ -162,28 +206,37 @@ Werb.configure do |app|
   app.publisher   = "Example Ltd"
   app.email       = "hello@example.com"
   app.homepage    = "https://example.com"
+  app.license     = "MIT"
   app.copyright   = "© 2026 Example Ltd"
+  app.categories "Office", "Network"
 end
 ```
 
-| Setting | What it does | Default |
+| Setting | Purpose | Default |
 |---|---|---|
-| `app.name` | Name of the app and its window | From `config/application.rb` |
-| `app.url` | Address the app shows | — (needed to build) |
+| `app.name` | Name of the app and its window | The app's module or folder name |
+| `app.url` | Address the packaged app shows | — (required to build) |
+| `app.server` | Command `werb dev` runs to start the app; `%{port}` is filled in | Detected by `werb init` |
 | `app.identifier` | Unique id, reverse-domain style | `com.example.<name>` |
-| `app.version` | Version shown by the system and in package names | `1.0.0` |
-| `app.window` | `width:` and `height:` of the window | — |
-| `app.icon` | One PNG; becomes `.icns`, `.ico` and the Linux menu icon | `public/icon.png` |
-| `app.splash` | Shown while the app loads | Icon and name |
-| `app.description` | One line shown by installers and package managers | `<name> desktop app` |
-| `app.publisher`, `app.email` | Publisher in the Windows installer; maintainer of the `.deb` | The app's name |
-| `app.homepage` | Listed in the `.deb` | — |
-| `app.copyright` | Shown in macOS's "Get Info" | — |
-| `app.categories` | Sections of the Linux applications menu | `"Utility"` |
-| `app.license` | Licence named in the `.rpm` | `Proprietary` |
+| `app.version` | Three numbers, shown by the system and in file names | `1.0.0` |
+| `app.window` | `width:` and `height:` | — |
+| `app.icon` | One PNG, converted to `.icns`, `.ico` and the Linux menu icon | `public/icon.png` |
 | `app.icon macos:, windows:, linux:` | Your own `.icns`, `.ico` or `.png` for one system, used as it is | Made from `app.icon` |
+| `app.splash` | Shown while the app loads | Icon and name |
+| `app.description` | One line for installers and package managers | `<name> desktop app` |
+| `app.publisher`, `app.email` | Publisher in the Windows installer; maintainer of Linux packages | The app's name |
+| `app.homepage` | Listed in Linux packages | — |
+| `app.license` | Licence named in the `.rpm` | `Proprietary` |
+| `app.copyright` | Shown by macOS in *Get Info* | — |
+| `app.categories` | Sections of the Linux applications menu | `"Utility"` |
 
-### Splash
+Mistakes are reported before anything is built, in the file's own terms:
+
+```text
+werb: werb.rb: app.version must be three numbers, such as 1.2.0.
+```
+
+### Splash screen
 
 ```ruby
 app.splash background: "#0b1020", color: "#ffffff", text: "Starting…"  # colours and text
@@ -191,71 +244,92 @@ app.splash html: "app/views/desktop/splash.html"                       # your ow
 app.splash false                                                       # none
 ```
 
-Without a splash the app is requested straight away, which shows its first page
-a little sooner but leaves the window empty until then.
+Without a splash the app is requested straight away: its first page appears a
+little sooner, but the window is empty until then.
 
-## Commands
+## Packaging
 
-| Command | What it does |
-|---|---|
-| `werb init --url URL` | Write `config/werb.rb`. Also `--name NAME`, `--force`. |
-| `werb dev` | Run this Rails app locally and open it in a desktop window. |
-| `werb preview` | Open `app.url` in a desktop window, without building. |
-| `werb build [macos] [windows] [linux]` | Assemble the app into `build/`. Default: this system. |
-| `werb dist [macos] [windows] [linux]` | Build, then package for handing out, into `dist/`. |
-| `werb build all` · `werb dist all` | Every system the gem has a shell for. |
-
-`linux` picks one processor — your machine's if there is a shell for it. Name
-`linux-x86_64` or `linux-arm64` to choose, or use `all` for both.
-
-## Packages
-
-`werb dist` makes each system's usual download. Name others with flags; several
-at once is fine.
+`werb build` assembles the runnable app; `werb dist` wraps it in the form each
+system's users expect. Name other forms with flags — several at once is fine.
 
 | System | Default | Also |
 |---|---|---|
 | macOS | `--dmg` — disk image with the app and an Applications shortcut | `--zip` |
-| Windows | `--setup` — an installer | `--zip` |
-| Linux | `--deb` — Debian and Ubuntu package | `--tar` (`.tar.gz`), `--zip` |
+| Windows | `--setup` — installer | `--zip` |
+| Linux | `--deb` — Debian, Ubuntu | `--rpm`, `--tar`, `--zip` |
 
 ```bash
-werb dist linux --deb --tar     # both, for Linux
-werb dist windows --zip         # a folder to unzip instead of an installer
-werb dist all                   # every system, each in its default form
+werb dist                        # this system, default package
+werb dist linux --deb --tar      # two packages for Linux
+werb dist windows --zip          # a folder to unzip instead of an installer
+werb dist all                    # every system, each in its default form
 ```
 
-**The Windows installer** needs no administrator rights. It installs for the
-current user, adds Start Menu and Desktop shortcuts, and lists the app under
-*Installed apps* with a working Uninstall. It is the app's own program carrying
-its files — written in Ruby like the rest, so no NSIS, WiX or Inno Setup.
+**Windows installer.** Needs no administrator rights. Installs for the current
+user, adds Start Menu and Desktop shortcuts, and registers the app under
+*Installed apps* with a working Uninstall. The installer is the app's own
+program carrying its files — Ruby like the rest, so there is no NSIS, WiX or
+Inno Setup to install.
 
-**The `.deb`** installs to `/opt/<app>`, adds a menu entry and icon, and declares
-the system libraries it needs so `apt` fetches them.
+**Debian package.** Installs to `/opt/<app>`, adds a menu entry and icon, and
+declares the libraries it needs so that `apt` fetches them. Written directly
+from Ruby; `dpkg` is not required to build it.
 
-**The `.dmg`** can only be made on a Mac (it uses macOS's own `hdiutil`); on
-other systems a macOS app is zipped instead.
+**Disk image.** Uses macOS's own `hdiutil`, so it is made on a Mac. On other
+systems a macOS app is zipped instead.
 
-## Two ways to run
+**RPM.** The one package that needs a tool: `rpmbuild`.
 
-**Hosted** — the app shows your deployed site. Nothing of your code, data or
-secrets ships inside it, and every deploy reaches every user at once.
-This is what `werb build` and `werb dist` produce.
+**Reproducible.** The same input gives byte-identical `.deb`, `.tar.gz` and
+`.zip` files; timestamps come from `SOURCE_DATE_EPOCH`.
 
-**Embedded** — the shell starts `bin/rails server` itself and shows it.
-This is what `werb dev` does while you work.
+## How it works
+
+```text
+   werb.rb ──▶ werb dist ──▶  .dmg  ·  Setup.exe  ·  .deb
+                                  │
+                         ┌────────┴─────────┐
+                         │   werb runtime   │   ~0.5 MB · Ruby compiled by Spinel
+                         └────────┬─────────┘
+                                  │  calls the operating system directly
+                         ┌────────┴─────────┐
+                         │   system webview │   WebKit · WebView2 · WebKitGTK
+                         └────────┬─────────┘
+                                  ▼
+                            your web app
+```
+
+The runtime in `shell/` is ordinary Ruby that Spinel compiles to a native
+program. It reaches each operating system through Spinel's foreign-function
+interface, with no binding layer in another language:
+
+| System | What the Ruby code talks to |
+|---|---|
+| macOS | The Objective-C runtime: Cocoa and WebKit |
+| Windows | Win32 and COM: WebView2, the shortcut and registry services used by the installer |
+| Linux | GTK 3 and WebKitGTK |
+
+A packaged app can run in two ways:
+
+- **Hosted** — the window shows your deployed app. None of your code, data or
+  secrets ship inside it, and every deploy reaches every user at once. This is
+  what `werb build` and `werb dist` produce.
+- **Local** — the runtime starts your app's own server on a free port and shows
+  that. This is what `werb dev` does while you work.
 
 ## Platforms
 
-| System | Shell size | Web view | Tested on |
+| System | Runtime | Webview | Verified in CI on |
 |---|---|---|---|
-| macOS, Apple Silicon | 0.47 MB | WebKit (built in) | macOS, in CI |
-| Windows 10/11, x64 | 0.47 MB + 0.2 MB loader | WebView2 | Windows Server, in CI |
-| Linux, x86_64 | 0.53 MB | WebKitGTK 4.1 | Ubuntu 22.04, in CI |
-| Linux, arm64 | 0.60 MB | WebKitGTK 4.1 | Ubuntu 22.04, in CI |
+| macOS, Apple Silicon | 0.47 MB | WebKit (built in) | macOS, Apple Silicon |
+| macOS, Intel | 0.48 MB | WebKit (built in) | macOS, Intel |
+| Windows 10 / 11, x64 | 0.47 MB + 0.2 MB loader | WebView2 | Windows Server |
+| Linux, x86_64 | 0.53 MB | WebKitGTK 4.1 | Ubuntu 22.04 |
+| Linux, arm64 | 0.60 MB | WebKitGTK 4.1 | Ubuntu 22.04 |
 
-Every push runs each shell on its own system and checks that a page appears,
-then installs each package the way a user would and starts the installed app.
+Every push runs each runtime on its own system and checks that a page appears,
+then installs each package the way a user would — opens the disk image,
+installs the `.deb`, runs Setup and Uninstall — and starts the installed app.
 
 **What your users need**
 
@@ -263,52 +337,45 @@ then installs each package the way a user would and starts the installed app.
 - **Windows** 10 or 11 with WebView2 — part of Windows 11, and present on most
   Windows 10 machines through Edge.
 - **Linux** with GTK 3 and WebKitGTK 4.1, glibc 2.35 or later (Ubuntu 22.04,
-  Debian 12 and newer). The `.deb` pulls the libraries in by itself.
+  Debian 12 and newer). The packages pull the libraries in by themselves.
 
 ## Status
 
-Early. What is not done yet:
+Werb is young. What is not done yet:
 
-- Apps are not signed. macOS builds get a local ad-hoc signature only, so
-  sharing them needs your own Developer ID and notarization; Windows will show
-  a SmartScreen warning for the installer.
-- The Windows `.exe` file carries no icon of its own yet (its window, shortcuts
+- **Signing.** macOS builds get a local ad-hoc signature only; distributing
+  them needs your own Developer ID and notarization. Windows shows a
+  SmartScreen warning for the unsigned installer.
+- The Windows `.exe` file has no icon of its own yet (its window, shortcuts
   and *Installed apps* entry do).
-- No Intel macOS or Windows ARM shell.
-- The Linux tests run under a virtual display, not on a physical desktop.
-- No `.rpm` or AppImage yet.
+- No Windows ARM runtime, AppImage or Flatpak.
+- Linux is verified under a virtual display rather than on a physical desktop.
+- Passkeys and other native integrations are not exposed to the page yet.
 
-## Working on werb
-
-Everything in this repository is Ruby, and a test keeps it that way.
+## Development
 
 ```bash
 bundle install
-bundle exec rake test                              # the gem: settings and packaging
-bundle exec rake "smoke[shells/macos-arm64/werb]"  # a shell: opens a page, checks it appeared
+bundle exec rake test                              # the gem: settings, commands, packaging
+bundle exec rake "smoke[shells/macos-arm64/werb]"  # a runtime: opens a page, checks it appeared
+bundle exec rake packages                          # packages, installs and runs a sample app
 ```
 
-The shell's source is in `shell/`, about 1,200 lines:
+The runtime's source is in `shell/`, about 1,400 lines of Ruby:
 
 | File | Covers |
 |---|---|
-| `shell.rb` | Start-up, settings, the local Rails server |
+| `shell.rb` | Start-up, settings, the local server |
 | `desktop_core.rb` | What every system shares |
 | `desktop_macos.rb` | Cocoa and WebKit |
 | `desktop_linux.rb` | GTK and WebKitGTK |
 | `desktop_windows.rb` | Win32, COM and WebView2 |
+| `setup_windows.rb` | The Windows installer and uninstaller |
 
-To compile it you need [Spinel](https://github.com/matz/spinel):
+`werb configure` compiles it for this computer.
 
-```bash
-SPINEL=/path/to/spinel bundle exec rake shell
-```
-
-The program lands in `build/`. Point the gem at freshly built shells with
-`WERB_SHELLS=/path/to/shells`.
-
-On Windows the shell loads Microsoft's `WebView2Loader.dll`, which ships beside
-it under Microsoft's licence. It is the one file here that is not ours.
+On Windows the runtime loads Microsoft's `WebView2Loader.dll`, which ships
+beside it under Microsoft's licence. It is the one file here that is not ours.
 
 ## License
 

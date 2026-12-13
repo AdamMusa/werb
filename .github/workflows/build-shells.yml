@@ -28,7 +28,7 @@ jobs:
           bundler-cache: true
       - name: Install build packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev xvfb
+        run: sudo apt-get update && sudo apt-get install -y build-essential gcc-12 pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev xvfb
       - name: Build Spinel
         run: |
           git clone https://github.com/matz/spinel.git vendor/spinel
@@ -38,7 +38,11 @@ jobs:
           # do not all build on older systems, so their failures are passed over.
           make -C vendor/spinel -k -j4 || true
           test -x vendor/spinel/spinel
-      - run: bundle exec rake shell
+      - name: Compile the runtime
+        # Ubuntu 22.04's default compiler predates -Oz; gcc 12 has it.
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then export SPINEL_CC=gcc-12; fi
+          bundle exec rake shell
       - name: Show a page (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a bundle exec rake smoke

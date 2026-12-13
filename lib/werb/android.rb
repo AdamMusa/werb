@@ -179,7 +179,7 @@ module Werb
     # sets their own (app.android keystore:). Good for emulators and for
     # trying the app on a phone; app stores want the developer's own key.
     def self.debug_key
-      path = File.join(ENV["WERB_HOME"] || File.join(Dir.home, ".werb"), "android-debug.pem")
+      path = File.join(Werb.home, "android-debug.pem")
       unless File.file?(path)
         key = OpenSSL::PKey::RSA.new(2048)
         certificate = OpenSSL::X509::Certificate.new
