@@ -7,6 +7,7 @@ require "rubygems/package"
 require "werb"
 require "werb/builder"
 require "werb/cli"
+require "werb/dex"
 
 class WerbTest < Minitest::Test
   ROOT = File.expand_path("..", __dir__)
@@ -715,6 +716,36 @@ class WerbTest < Minitest::Test
     assert_includes table, [16, 1, 2, 0x0103012c, 1, 0x01010054, 8, 0, 1, 0x7f010000].pack("vvVVVVvCCV"), "the style, its parent and its one attribute"
   end
 
+  def test_dex_is_written_in_ruby_and_only_declares
+    dex = Werb::Dex.write
+    assert_equal "dex\n035\0".b, dex.byteslice(0, 8)
+    assert_equal dex.bytesize, dex.byteslice(32, 4).unpack1("V")
+    assert_equal Zlib.adler32(dex.byteslice(12..)), dex.byteslice(8, 4).unpack1("V")
+    assert_equal Digest::SHA1.digest(dex.byteslice(32..)), dex.byteslice(12, 20)
+    # Four classes, each a subclass of one of Android's own, whose methods are all native but the constructor.
+    assert_equal 4, dex.byteslice(96, 4).unpack1("V")
+    %w[Lwerb/Screen; Landroid/app/NativeActivity; Lwerb/Pages; Lwerb/Asks; Lwerb/Downloads; onShowFileChooser onDownloadStart].each { assert_includes dex, _1 }
+    natives = Werb::Dex::CLASSES.sum { _1[:methods].size }
+    assert_equal natives, dex.scan([0x81, 0x02, 0x00].pack("C*")).size, "every declared method is public and native, with no code"
+    # The only instructions in the file: each constructor calls its parent's and returns.
+    assert_equal 4, dex.scan(/\x70\x10..\x00\x00\x0e\x00/mn).size
+    assert_operator dex.bytesize, :<, 4096
+  end
+
+  # The promise of the project: every source file is Ruby.".b, dex.byteslice(0, 8)
+    assert_equal dex.bytesize, dex.byteslice(32, 4).unpack1("V")
+    assert_equal Zlib.adler32(dex.byteslice(12..)), dex.byteslice(8, 4).unpack1("V")
+    assert_equal Digest::SHA1.digest(dex.byteslice(32..)), dex.byteslice(12, 20)
+    # Four classes, each a subclass of one of Android own, whose methods are all native but the constructor.
+    assert_equal 4, dex.byteslice(96, 4).unpack1("V")
+    %w[Lwerb/Screen; Landroid/app/NativeActivity; Lwerb/Pages; Lwerb/Asks; Lwerb/Downloads; onShowFileChooser onDownloadStart].each { assert_includes dex, _1 }
+    natives = Werb::Dex::CLASSES.sum { _1[:methods].size }
+    assert_equal natives, dex.scan([0x81, 0x02, 0x00].pack("C*")).size, "every declared method is public and native, with no code"
+    # The only instructions in the file: each constructor calls its parent and returns.
+    assert_equal 4, dex.scan(/\x70\x10..\x00\x00\x0e\x00/mn).size
+    assert_operator dex.bytesize, :<, 4096
+  end
+  
   # The promise of the project: every source file is Ruby.
   def test_every_source_file_is_ruby
     other = Dir.chdir(ROOT) { Dir.glob("{lib,exe,shell,test}/**/*.{c,h,m,mm,cc,cpp,rs,go,js,ts,sh,swift,zig}") }
