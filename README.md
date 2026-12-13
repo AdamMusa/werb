@@ -2,10 +2,12 @@
 
 # werb
 
-**A webview runtime and desktop app framework, written in pure Ruby.**
+**Ship your Ruby web app as a native app.**
 
-Werb turns a Ruby web app — Rails, Sinatra, anything on Rack — into a native
-desktop app for macOS, Windows and Linux. Its runtime is Ruby source compiled
+A cross-platform webview runtime in pure Ruby — half a megabyte, no Electron, no Rust.
+
+Werb takes a Ruby web app — Rails, Sinatra, anything on Rack — and makes it a
+native app for macOS, Windows and Linux. Its runtime is Ruby source compiled
 ahead of time by [Spinel](https://github.com/matz/spinel), and it renders with
 the web view each operating system already has.
 

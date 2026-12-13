@@ -3,7 +3,7 @@ require_relative "lib/werb/version"
 Gem::Specification.new do |spec|
   spec.name        = "werb"
   spec.version     = Werb::VERSION
-  spec.summary     = "A webview runtime and desktop app framework written in pure Ruby, compiled with Spinel."
+  spec.summary     = "Ship your Ruby web app as a native app. A cross-platform webview runtime in pure Ruby — half a megabyte, no Electron, no Rust."
   spec.description = "Werb turns a Ruby web app (Rails, Sinatra, any Rack app) into a native desktop app for macOS, " \
                      "Windows and Linux. Its half-megabyte runtime is Ruby compiled ahead of time by Spinel and renders " \
                      "with the web view built into each operating system. Packages as .dmg, Windows Setup, .deb and more."

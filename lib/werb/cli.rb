@@ -6,7 +6,7 @@ require_relative "builder"
 module Werb
   class CLI
     HELP = <<~TEXT
-      werb — turn a Rails app into a desktop app
+      werb — ship your Ruby web app as a native app
 
         werb new my_app                           create a new app, ready to run
         werb init --url https://app.example.com   add werb to the app in this folder (Rails, Sinatra, any Rack app)
