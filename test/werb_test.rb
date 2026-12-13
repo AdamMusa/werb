@@ -551,7 +551,7 @@ class WerbTest < Minitest::Test
       assert_match(/app\.icon must be at least 512 pixels wide for a phone app.*public\/icon\.png is 1/, assert_raises(Werb::Error) { builder(dir, "android-arm64").build }.message)
       File.binwrite("public/icon.png", Werb::Image.solid(600, 512, "#cc2233").to_png)
       assert_match(/app\.icon must be square.*600 by 512/, assert_raises(Werb::Error) { builder(dir, "android-arm64").build }.message)
-      File.write("public/icon.png", "\x89PNG\r\n\x1a\nnot really")
+      File.binwrite("public/icon.png", "\x89PNG\r\n\x1a\nnot really".b)
       assert_match(/could not be read as a PNG/, assert_raises(Werb::Error) { builder(dir, "android-arm64").build }.message)
       phone_icon
       { %(app.icon "public/icon.png", background: "navy") => /app\.icon background: must be a colour/,
