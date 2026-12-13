@@ -97,6 +97,19 @@ Each app opens one 1200 × 800 window on <https://alkimist.dev/>, a production
 Rails app. Apple M2, macOS 27, five runs each after a warm-up, taken in
 rotation so that network swings fall on every tool alike.
 
+### werb against the rest, at a glance
+
+| Compared with | werb is smaller | werb is faster | werb uses less memory |
+|---|---:|---:|---:|
+| Electron | **564×** | **1.53×** | **1.48×** |
+| Ruflet | **177×** | **1.46×** | **1.41×** |
+| Flutter | **83×** | **1.42×** | **1.11×** |
+| Tauri 2 | **6.9×** | **1.12×** | **1.03×** |
+| Rust (wry + tao) | **1.6×** | **1.30×** | **1.04×** |
+
+*Smaller*: size of the app. *Faster*: launch to page loaded. *Less memory*:
+the app with its web engine. The full numbers follow.
+
 ### Footprint
 
 | | App size | Compared with werb | Download | Engines shipped inside | To build it you install |
