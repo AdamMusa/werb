@@ -166,6 +166,7 @@ class WerbTest < Minitest::Test
       result = builder(dir, "macos-arm64", mac ? %w[dmg zip] : %w[zip]).build
       assert File.file?("#{result[:app]}/Contents/MacOS/BlueWhale")
       assert_includes File.read("#{result[:app]}/Contents/Info.plist"), "com.example.bluewhale"
+      assert_includes File.read("#{result[:app]}/Contents/Info.plist"), "<key>MallocSpaceEfficient</key><string>1</string>"
       assert_includes File.read("#{result[:app]}/Contents/Resources/desktop.conf"), "name=Blue Whale"
       assert_equal "PK".b, File.binread(result[:zip], 2)
       assert_operator File.size(result[:dmg]), :>, 100_000 if mac

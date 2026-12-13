@@ -94,7 +94,7 @@ smaller than Electron.
 
 | | Launch to page loaded | Memory, the app itself | Memory, with the web engine |
 |---|---:|---:|---:|
-| **werb** | **1046 ms** (1011–1153) | 26 MB | **145 MB** |
+| **werb** | **1046 ms** (1011–1153) | **24 MB** ² | **145 MB** |
 | Tauri 2 | 1170 ms (1061–1467) | 27 MB | 149 MB |
 | Rust (wry + tao) | 1360 ms (992–1807) | 25 MB | 151 MB |
 | Flutter | 1489 ms (1142–2908) | 33 MB | 160 MB |
@@ -111,15 +111,19 @@ afterwards to confirm the page was really drawn — all 30 runs were.
 
 **How to read this.** Werb, Tauri and Rust all draw with the same system web
 view, and once a page is on screen that web view is nearly all of the cost.
-The three are level on memory, a megabyte or two apart, and their start-up
-ranges overlap, so werb's lead in the median here is not a claim that it is
+The three are within a megabyte or two of each other on memory, and their
+start-up ranges overlap, so werb's lead in the median here is not a claim that it is
 faster. What werb changes is everything around the web view: the size of what
 you ship, the toolchain you need, and the language you work in. Flutter and
 Ruflet add their own engine's memory on top, and Electron pays for carrying a
 whole browser.
 
 ¹ Ruflet 0.0.23 did not build as published on this toolchain and needed local
-patches; its row is not reproducible from the released gems alone.
+patches; its row is not reproducible from the released gems alone.<br>
+² Werb asks macOS's allocator to favour memory over speed (`MallocSpaceEfficient`),
+which takes its own process from 26 MB to 24 MB. This was added after the
+six-tool run and measured the same way, five runs; the last column is from the
+six-tool run, before the change.
 
 Full method, raw numbers and every caveat: [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
 The harness is [benchmarks/harness.rb](benchmarks/harness.rb).

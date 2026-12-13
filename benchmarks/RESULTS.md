@@ -23,6 +23,11 @@ used throughout. Electron's "web engine" figure is its own helper processes.
 RSS counts memory shared with other processes and swings with what else is
 running, which is why the README quotes phys_footprint.
 
+Afterwards werb gained `MallocSpaceEfficient=1` in its macOS `Info.plist`
+(`LSEnvironment`). Measured alone with the same harness, five runs, all drawn:
+app process 24.4 MB median (24.1–25.2), against 26.2 MB before. Run directly
+with the variable set, three runs each: 26.9 MB without, 24.7 MB with.
+
 ---
 
 # Desktop shell benchmark: one window showing https://alkimist.dev/
