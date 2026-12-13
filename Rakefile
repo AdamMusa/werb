@@ -374,9 +374,21 @@ namespace :packages do
       device = device["udid"]
       system("xcrun", "simctl", "uninstall", device, "dev.werb.sample", out: File::NULL, err: File::NULL)
       sh "xcrun", "simctl", "install", device, "simulator/Werb Sample.app"
-      runner = Process.spawn({ "SIMCTL_CHILD_WERB_DEBUG" => "1" }, "xcrun", "simctl", "launch", "--console-pty", device, "dev.werb.sample", out: "trace.log", err: [:child, :out])
-      shown = page_shown? { File.read("trace.log") }
-      puts File.read("trace.log").lines.grep(/\[shell\]/)
+      # A simulator that has only just started sometimes swallows the first
+      # launch (the app never runs, and nothing is printed): the launch is
+      # tried a second time before the check gives up, and everything the
+      # launch printed is shown, so that a failure says what happened.
+      runner, shown = nil, false
+      2.times do |attempt|
+        runner = Process.spawn({ "SIMCTL_CHILD_WERB_DEBUG" => "1" }, "xcrun", "simctl", "launch", "--console-pty", "--terminate-running-process", device, "dev.werb.sample", out: "trace.log", err: [:child, :out])
+        shown = page_shown? { File.read("trace.log") }
+        puts File.read("trace.log")
+        break if shown
+
+        puts "No page after a minute (launch #{attempt + 1} of 2)."
+        system("xcrun", "simctl", "terminate", device, "dev.werb.sample", out: File::NULL, err: File::NULL)
+        Process.wait(runner)
+      end
       FileUtils.mkdir_p(home["WERB_HOME"])
       system("xcrun", "simctl", "io", device, "screenshot", File.join(home["WERB_HOME"], "ios-release.png"), out: File::NULL, err: File::NULL)
       system("xcrun", "simctl", "terminate", device, "dev.werb.sample")
