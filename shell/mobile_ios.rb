@@ -15,6 +15,8 @@ module ObjC
 
   ffi_struct :Rect, [[:x, :double], [:y, :double], [:w, :double], [:h, :double]]
   ffi_struct :Flag, [[:value, :int8]]
+  ffi_struct :Number, [[:value, :long]]
+  ffi_struct :Out, [[:value, :ptr]]
   # A "block": what iOS calls when a button of an alert is tapped. It is a
   # small record naming the function to call (see `block` below).
   ffi_struct :Block, [[:kind, :ptr], [:flags, :int32], [:reserved, :int32], [:function, :ptr], [:description, :ptr]]
@@ -40,6 +42,9 @@ module ObjC
   ffi_callback :event0, [:ptr, :ptr], :void
   ffi_callback :event4, [:ptr, :ptr, :ptr, :ptr, :ptr, :ptr], :void
   ffi_callback :object4, [:ptr, :ptr, :ptr, :ptr, :ptr, :ptr], :ptr
+  ffi_callback :event1, [:ptr, :ptr, :ptr], :void
+  ffi_callback :event5, [:ptr, :ptr, :ptr, :ptr, :ptr, :ptr, :ptr], :void
+  ffi_callback :media, [:ptr, :ptr, :ptr, :ptr, :ptr, :long, :ptr], :void
   attach_function :add_event2, :class_addMethod, [:pointer, :pointer, :event2, :string], :bool
   attach_function :add_event3, :class_addMethod, [:pointer, :pointer, :event3, :string], :bool
   attach_function :add_question0, :class_addMethod, [:pointer, :pointer, :question0, :string], :bool
@@ -47,6 +52,9 @@ module ObjC
   attach_function :add_event0, :class_addMethod, [:pointer, :pointer, :event0, :string], :bool
   attach_function :add_event4, :class_addMethod, [:pointer, :pointer, :event4, :string], :bool
   attach_function :add_object4, :class_addMethod, [:pointer, :pointer, :object4, :string], :bool
+  attach_function :add_event1, :class_addMethod, [:pointer, :pointer, :event1, :string], :bool
+  attach_function :add_event5, :class_addMethod, [:pointer, :pointer, :event5, :string], :bool
+  attach_function :add_media, :class_addMethod, [:pointer, :pointer, :media, :string], :bool
   attach_function :add_number0, :class_addMethod, [:pointer, :pointer, :number0, :string], :bool
 
   # One entry per shape of message: Objective-C has a single "send" function
@@ -54,6 +62,8 @@ module ObjC
   attach_function :msg, :objc_msgSend, [:pointer, :pointer], :pointer
   attach_function :msg_p, :objc_msgSend, [:pointer, :pointer, :pointer], :pointer
   attach_function :msg_pp, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer], :pointer
+  attach_function :msg_ppp, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer, :pointer], :pointer
+  attach_function :msg_ppl_p, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer, :long], :pointer
   attach_function :msg_s, :objc_msgSend, [:pointer, :pointer, :string], :pointer
   attach_function :msg_l, :objc_msgSend, [:pointer, :pointer, :long], :pointer
   attach_function :msg_long, :objc_msgSend, [:pointer, :pointer], :long
@@ -89,6 +99,9 @@ $launch_view = nil
 $scene_class = nil
 $waiting_reply = nil # the page's alert() or confirm(), waiting for its answer
 $waiting_kind = ""
+$waiting_alert = nil
+$download_file = nil
+$pull_to_refresh = false
 
 # Declares that a class made here answers what iOS asks of, say, a UISceneDelegate.
 def conforms(made_class, protocol)
@@ -131,6 +144,11 @@ def scene_connected(delegate, command, scene, session, options)
   ObjC.msg_p($webview, selector("setUIDelegate:"), delegate)
   ObjC.msg_pplp($webview, selector("addObserver:forKeyPath:options:context:"), delegate, ns_string("underPageBackgroundColor"), 0, nil) if $follow_page
   ObjC.msg_l($webview, selector("setAllowsBackForwardNavigationGestures:"), 1)
+  if $pull_to_refresh
+    control = ObjC.msg(objc_class("UIRefreshControl"), selector("new"))
+    ObjC.msg_ppl_p(control, selector("addTarget:action:forControlEvents:"), delegate, selector("refreshPulled:"), 4096) # when its value changes
+    ObjC.msg_p(ObjC.msg($webview, selector("scrollView")), selector("setRefreshControl:"), control)
+  end
   ObjC.msg_l($webview, selector("setTranslatesAutoresizingMaskIntoConstraints:"), 0)
   ObjC.msg_p($root_view, selector("addSubview:"), $webview)
 
@@ -224,6 +242,10 @@ end
 
 # No network, or the server is away: say so, with a way to try again.
 def page_failed(delegate, command, webview, navigation, error)
+  # Not failures: a load that became a download (102), or was given up for another (-999).
+  code = ObjC.msg_long(error, selector("code"))
+  return if code == 102 || code == -999
+
   reason = ruby_string(ObjC.msg(error, selector("localizedDescription")))
   note "page failed: #{reason}"
   remove_splash
@@ -265,6 +287,14 @@ def answer_waiting(accepted)
     flag = ObjC.Flag_new
     ObjC.Flag_set_value(flag, accepted ? 1 : 0)
     answer(reply, "v@?B", flag)
+  elsif $waiting_kind == "prompt"
+    # What was typed, or nothing (null to the page) when cancelled.
+    typed = ObjC.Out_new
+    if accepted
+      field = ObjC.msg(ObjC.msg($waiting_alert, selector("textFields")), selector("firstObject"))
+      ObjC.Out_set_value(typed, ObjC.msg(field, selector("text")))
+    end
+    answer(reply, "v@?@", typed)
   else
     answer(reply, "v@?", nil)
   end
@@ -277,19 +307,113 @@ def alert_button(alert, title, style, name)
   ObjC.msg_p(alert, selector("addAction:"), ObjC.msg_plp(objc_class("UIAlertAction"), selector("actionWithTitle:style:handler:"), ns_string(title), style, block(name)))
 end
 
-def show_alert(message, kind, reply)
+def show_alert(message, kind, reply) = show_question(message, kind, reply, nil)
+
+def show_question(message, kind, reply, suggested)
   $waiting_reply = ObjC.msg(reply, selector("copy"))
   $waiting_kind = kind
-  return answer_waiting(true) if $auto_answer
+  $waiting_alert = nil
+  return answer_waiting(kind != "prompt") if $auto_answer
 
   alert = ObjC.msg_ppl(objc_class("UIAlertController"), selector("alertControllerWithTitle:message:preferredStyle:"), ns_string($app_name), message, 1)
-  alert_button(alert, "Cancel", 1, "alertCancelled:") if kind == "confirm"
+  alert_button(alert, "Cancel", 1, "alertCancelled:") if kind != "alert"
+  $waiting_alert = alert
   alert_button(alert, "OK", 0, "alertAccepted:")
+  if kind == "prompt"
+    ObjC.msg_p(alert, selector("addTextFieldWithConfigurationHandler:"), nil)
+    field = ObjC.msg(ObjC.msg(alert, selector("textFields")), selector("firstObject"))
+    ObjC.msg_p(field, selector("setText:"), suggested) if suggested != nil
+  end
   ObjC.msg_plp($controller, selector("presentViewController:animated:completion:"), alert, 1, nil)
 end
 
 def page_alert(delegate, command, webview, message, frame, done) = show_alert(message, "alert", done)
 def page_confirm(delegate, command, webview, message, frame, done) = show_alert(message, "confirm", done)
+def page_prompt(delegate, command, webview, message, suggested, frame, done) = show_question(message, "prompt", done, suggested)
+
+# ── links, downloads, what a page may ask for ──
+
+def web_address?(url)
+  url.start_with?("http://") || url.start_with?("https://") || url.start_with?("about:") || url.start_with?("data:") ||
+    url.start_with?("blob:") || url.start_with?("file:") || url.start_with?("javascript:")
+end
+
+# Answers a web view's question whose answer is a number (a "policy").
+def decide(handler, choice)
+  number = ObjC.Number_new
+  ObjC.Number_set_value(number, choice)
+  answer(handler, "v@?q", number)
+end
+
+# A link is followed. Web addresses stay in the web view (2: as a download,
+# where the link says so); anything else (mailto:, tel:, another app's own
+# links) goes to the system.
+def link_followed(delegate, command, webview, action, handler)
+  address = ObjC.msg(ObjC.msg(action, selector("request")), selector("URL"))
+  url = ruby_string(ObjC.msg(address, selector("absoluteString")))
+  if web_address?(url) || url.empty?
+    decide(handler, ObjC.msg_long(action, selector("shouldPerformDownload")) != 0 ? 2 : 1)
+  else
+    application = ObjC.msg(objc_class("UIApplication"), selector("sharedApplication"))
+    ObjC.msg_ppp(application, selector("openURL:options:completionHandler:"), address, ObjC.msg(objc_class("NSDictionary"), selector("dictionary")), nil)
+    decide(handler, 0)
+  end
+end
+
+# An answer has arrived: a page to show (1), or a download (2): something
+# the web view cannot show, or that the server marked as a file to keep
+# ("Content-Disposition: attachment").
+def answer_arrived(delegate, command, webview, response, handler)
+  answer = ObjC.msg(response, selector("response"))
+  kept = false
+  if ruby_string(ObjC.msg(ObjC.msg(answer, selector("URL")), selector("absoluteString"))).start_with?("http")
+    kept = ruby_string(ObjC.msg_p(answer, selector("valueForHTTPHeaderField:"), ns_string("Content-Disposition"))).downcase.start_with?("attachment")
+  end
+  decide(handler, kept || ObjC.msg_long(response, selector("canShowMIMEType")) == 0 ? 2 : 1)
+end
+
+def download_began(delegate, command, webview, source, download)
+  ObjC.msg_p(download, selector("setDelegate:"), delegate)
+end
+
+# Where the file goes: the app's temporary folder, under its own name.
+def download_named(delegate, command, download, response, name, handler)
+  folder = ObjC.msg(ObjC.msg(objc_class("NSFileManager"), selector("defaultManager")), selector("temporaryDirectory"))
+  $download_file = ObjC.msg(ObjC.msg_p(folder, selector("URLByAppendingPathComponent:"), name), selector("retain"))
+  ObjC.msg_pp(ObjC.msg(objc_class("NSFileManager"), selector("defaultManager")), selector("removeItemAtURL:error:"), $download_file, nil)
+  place = ObjC.Out_new
+  ObjC.Out_set_value(place, $download_file)
+  answer(handler, "v@?@", place)
+end
+
+# The file is here: iOS's own sheet offers to save it to Files, share it or open it.
+def download_finished(delegate, command, download)
+  return if $download_file == nil
+
+  items = ObjC.msg_p(objc_class("NSArray"), selector("arrayWithObject:"), $download_file)
+  sheet = ObjC.msg_pp(ObjC.msg(objc_class("UIActivityViewController"), selector("alloc")), selector("initWithActivityItems:applicationActivities:"), items, nil)
+  # On an iPad the sheet is a bubble and must be told what it points at.
+  bubble = ObjC.msg(sheet, selector("popoverPresentationController"))
+  ObjC.msg_p(bubble, selector("setSourceView:"), $root_view) if bubble != nil
+  ObjC.msg_plp($controller, selector("presentViewController:animated:completion:"), sheet, 1, nil)
+  ObjC.msg($download_file, selector("release"))
+  $download_file = nil
+end
+
+# The page asks for the camera or microphone. iOS itself asks the user
+# (with the reason from app.permissions); the app's own pages are not made
+# to ask a second time (1 = grant), other pages are refused (2).
+def media_asked(delegate, command, webview, origin, frame, kind, handler)
+  host = ruby_string(ObjC.msg(origin, selector("host")))
+  own = ruby_string(ObjC.msg(ObjC.msg_p(objc_class("NSURL"), selector("URLWithString:"), ns_string($app_url)), selector("host")))
+  decide(handler, host == own ? 1 : 2)
+end
+
+# Pulled down from the top of the page (app.mobile pull_to_refresh: true): load it again.
+def refresh_pulled(delegate, command, control)
+  ObjC.msg($webview, selector("reload"))
+  ObjC.msg(control, selector("endRefreshing"))
+end
 
 # 0 = chosen by iOS from light or dark mode, 1 = light text, 3 = dark text.
 def status_bar_style(controller, command)
@@ -338,6 +462,16 @@ module Desktop
     ObjC.add_object4(scene_class, selector("webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:"), method(:page_wants_window), "@@:@@@@")
     ObjC.add_event4(scene_class, selector("webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:"), method(:page_alert), "v@:@@@@?")
     ObjC.add_event4(scene_class, selector("webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:"), method(:page_confirm), "v@:@@@@?")
+    ObjC.add_event5(scene_class, selector("webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:"), method(:page_prompt), "v@:@@@@@?")
+    ObjC.add_event3(scene_class, selector("webView:decidePolicyForNavigationAction:decisionHandler:"), method(:link_followed), "v@:@@@?")
+    ObjC.add_event3(scene_class, selector("webView:decidePolicyForNavigationResponse:decisionHandler:"), method(:answer_arrived), "v@:@@@?")
+    ObjC.add_event3(scene_class, selector("webView:navigationAction:didBecomeDownload:"), method(:download_began), "v@:@@@")
+    ObjC.add_event3(scene_class, selector("webView:navigationResponse:didBecomeDownload:"), method(:download_began), "v@:@@@")
+    ObjC.add_event4(scene_class, selector("download:decideDestinationUsingResponse:suggestedFilename:completionHandler:"), method(:download_named), "v@:@@@@?")
+    ObjC.add_event1(scene_class, selector("downloadDidFinish:"), method(:download_finished), "v@:@")
+    ObjC.add_media(scene_class, selector("webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:"), method(:media_asked), "v@:@@@q@?")
+    ObjC.add_event1(scene_class, selector("refreshPulled:"), method(:refresh_pulled), "v@:@")
+    conforms(scene_class, "WKDownloadDelegate")
     ObjC.add_event4(scene_class, selector("observeValueForKeyPath:ofObject:change:context:"), method(:page_color_changed), "v@:@@@^v")
     ObjC.add_event0(scene_class, selector("alertAccepted:"), method(:alert_accepted), "v@:")
     ObjC.add_event0(scene_class, selector("alertCancelled:"), method(:alert_cancelled), "v@:")
@@ -367,6 +501,11 @@ module Desktop
   def self.file_base64(path)
     data = ObjC.msg_p(objc_class("NSData"), selector("dataWithContentsOfFile:"), ns_string(path))
     data == nil ? "" : ruby_string(ObjC.msg_l(data, selector("base64EncodedStringWithOptions:"), 0))
+  end
+
+  # app.mobile pull_to_refresh: true
+  def self.pull_to_refresh(wanted)
+    $pull_to_refresh = wanted
   end
 
   # Hands the program to iOS, which runs it until the app is closed.

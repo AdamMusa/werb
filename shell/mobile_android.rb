@@ -837,8 +837,12 @@ module Desktop
     java_void($activity_object, "setContentView", "(Landroid/view/View;)V")
 
     # 8 and 16: dark icons in the status and navigation bars (Android 11 on).
-    if !status_bar.empty? && status_bar != "hidden" && Droid.activity_sdk($activity) >= 30
+    if !status_bar.empty? && Droid.activity_sdk($activity) >= 30
       controller = java_object(window, "getInsetsController", "()Landroid/view/WindowInsetsController;")
+      if status_bar == "hidden" && controller != nil
+        number0(1) # the status bar, of the bars there are
+        java_void(controller, "hide", "(I)V")
+      end
       number0(status_bar == "dark" ? 24 : 0)
       number1(24)
       java_void(controller, "setSystemBarsAppearance", "(II)V") if controller != nil
@@ -868,6 +872,11 @@ module Desktop
 
   # A file's contents as base64 (for placing the icon inside the splash page).
   def self.file_base64(path) = [File.binread(path)].pack("m0")
+
+  # Pulling down to load the page again needs a view Android does not have
+  # built in; on Android the setting does nothing.
+  def self.pull_to_refresh(wanted)
+  end
 
   # Android already runs the loop that calls the methods above. Nothing to
   # wait for either: the splash lies over the app's web view, so the app is

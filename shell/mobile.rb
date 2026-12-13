@@ -48,6 +48,7 @@ def start_app
   # page is up; the app is requested at once, behind it. `app.splash false`: none.
   splash = identity.setting("splash", "") == "off" ? "" : identity.splash_page
   Desktop.open(identity.name, splash, background, fixed.empty?, identity.setting("mobile.status_bar", ""), identity.setting("mobile.edge_to_edge", "") == "true")
+  Desktop.pull_to_refresh(identity.setting("mobile.pull_to_refresh", "") == "true")
   Desktop.show(identity.url)
   Desktop.run
 end
