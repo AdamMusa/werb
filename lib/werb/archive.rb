@@ -96,7 +96,7 @@ module Werb
       parts.each_index.map { |i| "/" + parts[0..i].join("/") }
     end
 
-    # A PNG written from scratch: the icon a new app starts with — a rounded
+    # A PNG written from scratch: the icon a new app starts with: a rounded
     # square in Ruby red with a lighter window shape on it.
     def sample_icon(size = 256)
       rows = Array.new(size) do |y|

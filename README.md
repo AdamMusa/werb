@@ -4,10 +4,10 @@
 
 **Ship your web app as a native app.**
 
-A cross-platform webview runtime in pure Ruby — half a megabyte, no Electron, no Rust.
+A cross-platform webview runtime in pure Ruby. Half a megabyte, no Electron, no Rust.
 
-Werb takes any web app — Rails, Sinatra, Hanami, Django, Laravel, Phoenix,
-Next.js, whatever serves your pages — and makes it a native app for macOS,
+Werb takes any web app (Rails, Sinatra, Hanami, Django, Laravel, Phoenix,
+Next.js, whatever serves your pages) and makes it a native app for macOS,
 Windows and Linux. Its runtime is Ruby source compiled
 ahead of time by [Spinel](https://github.com/matz/spinel), and it renders with
 the web view each operating system already has.
@@ -69,7 +69,7 @@ bundle install
 werb dev
 ```
 
-**An app you already have** — in any language or framework
+**An app you already have**, in any language or framework
 
 ```bash
 bundle add werb
@@ -101,7 +101,7 @@ rotation so that network swings fall on every tool alike.
 
 | | App size | Compared with werb | Download | Engines shipped inside | To build it you install |
 |---|---:|---:|---:|---|---|
-| **werb** | **0.47 MB** | — | **0.24 MB** | none | Ruby |
+| **werb** | **0.47 MB** | baseline | **0.24 MB** | none | Ruby |
 | Rust (wry + tao) | 0.72 MB | 1.6× larger | 0.35 MB | none | Rust, Xcode tools |
 | Tauri 2 | 3.2 MB | 6.9× larger | 1.3 MB | none | Rust, Node, Xcode tools |
 | Flutter | 38.8 MB | 83× larger | 15.5 MB | Flutter's own rendering engine | Flutter SDK, Xcode |
@@ -116,7 +116,7 @@ their own interface), and Electron brings its own.
 
 | | Launch to page loaded | werb is | Memory, the app itself | Memory, with the web engine | werb uses |
 |---|---:|---:|---:|---:|---:|
-| **werb** | **1046 ms** (1011–1153) | — | **24 MB** ² | **145 MB** | — |
+| **werb** | **1046 ms** (1011–1153) | baseline | **24 MB** ² | **145 MB** | baseline |
 | Tauri 2 | 1170 ms (1061–1467) | 1.12× faster | 27 MB | 149 MB | 1.03× less |
 | Rust (wry + tao) | 1360 ms (992–1807) | 1.30× faster | 25 MB | 151 MB | 1.04× less |
 | Flutter | 1489 ms (1142–2908) | 1.42× faster | 33 MB | 160 MB | 1.11× less |
@@ -131,7 +131,7 @@ its "page finished loading" event; the page comes over the internet.
 Activity Monitor shows), ten seconds after the page has loaded. *The app
 itself* is the tool's own process; *with the web engine* adds the processes
 that draw the page. Every app was opened in front and its window captured
-afterwards to confirm the page was really drawn — all 30 runs were.
+afterwards to confirm the page was really drawn, and all 30 runs were.
 
 **How to read this.** Werb, Tauri and Rust all draw with the same system web
 view, and once a page is on screen that web view is nearly all of the cost.
@@ -180,19 +180,19 @@ computer, and then reports what is ready:
 
 ```text
 Spinel (compiles werb's Ruby runtime to a native program):
-  ready — ~/.werb/spinel/spinel
+  ready: ~/.werb/spinel/spinel
 Runtimes (the compiled program inside every app):
-  macos-arm64      ready — shipped with the gem, 456 KB
-  windows-x86_64   ready — shipped with the gem, 457 KB
-  linux-x86_64     ready — shipped with the gem, 522 KB
+  macos-arm64      ready: shipped with the gem, 456 KB
+  windows-x86_64   ready: shipped with the gem, 457 KB
+  linux-x86_64     ready: shipped with the gem, 522 KB
   …
 Packages `werb dist` can make here:
-  macOS   .dmg           ready — uses hdiutil
-  Windows setup          ready — made by werb itself
-  Linux   .deb           ready — made by werb itself
-  Linux   .rpm           not available — install rpm
+  macOS   .dmg           ready: uses hdiutil
+  Windows setup          ready: made by werb itself
+  Linux   .deb           ready: made by werb itself
+  Linux   .rpm           not available: install rpm
 Settings:
-  config/werb.rb  ready — My App 1.0.0
+  config/werb.rb  ready: My App 1.0.0
 
 This computer is ready: `werb dev`, `werb build`, `werb dist`.
 ```
@@ -244,19 +244,19 @@ end
 | Setting | Purpose | Default |
 |---|---|---|
 | `app.name` | Name of the app and its window | The app's module or folder name |
-| `app.url` | Address the packaged app shows | — (required to build) |
+| `app.url` | Address the packaged app shows | none (required to build) |
 | `app.server` | Command `werb dev` runs to start the app; `%{port}` is filled in | Detected by `werb init` |
 | `app.identifier` | Unique id, reverse-domain style | `com.example.<name>` |
 | `app.version` | Three numbers, shown by the system and in file names | `1.0.0` |
-| `app.window` | `width:` and `height:` | — |
+| `app.window` | `width:` and `height:` | 1100 × 760 |
 | `app.icon` | One PNG, converted to `.icns`, `.ico` and the Linux menu icon | `public/icon.png` |
 | `app.icon macos:, windows:, linux:` | Your own `.icns`, `.ico` or `.png` for one system, used as it is | Made from `app.icon` |
 | `app.splash` | Shown while the app loads | Icon and name |
 | `app.description` | One line for installers and package managers | `<name> desktop app` |
 | `app.publisher`, `app.email` | Publisher in the Windows installer; maintainer of Linux packages | The app's name |
-| `app.homepage` | Listed in Linux packages | — |
+| `app.homepage` | Listed in Linux packages | none |
 | `app.license` | Licence named in the `.rpm` | `Proprietary` |
-| `app.copyright` | Shown by macOS in *Get Info* | — |
+| `app.copyright` | Shown by macOS in *Get Info* | none |
 | `app.categories` | Sections of the Linux applications menu | `"Utility"` |
 
 Mistakes are reported before anything is built, in the file's own terms:
@@ -279,13 +279,13 @@ little sooner, but the window is empty until then.
 ## Packaging
 
 `werb build` assembles the runnable app; `werb dist` wraps it in the form each
-system's users expect. Name other forms with flags — several at once is fine.
+system's users expect. Name other forms with flags; several at once is fine.
 
 | System | Default | Also |
 |---|---|---|
-| macOS | `--dmg` — disk image with the app and an Applications shortcut | `--zip` |
-| Windows | `--setup` — installer | `--zip` |
-| Linux | `--deb` — Debian, Ubuntu | `--rpm`, `--tar`, `--zip` |
+| macOS | `--dmg`: disk image with the app and an Applications shortcut | `--zip` |
+| Windows | `--setup`: installer | `--zip` |
+| Linux | `--deb`: Debian, Ubuntu | `--rpm`, `--tar`, `--zip` |
 
 ```bash
 werb dist                        # this system, default package
@@ -297,7 +297,7 @@ werb dist all                    # every system, each in its default form
 **Windows installer.** Needs no administrator rights. Installs for the current
 user, adds Start Menu and Desktop shortcuts, and registers the app under
 *Installed apps* with a working Uninstall. The installer is the app's own
-program carrying its files — Ruby like the rest, so there is no NSIS, WiX or
+program carrying its files. It is Ruby like the rest, so there is no NSIS, WiX or
 Inno Setup to install.
 
 **Debian package.** Installs to `/opt/<app>`, adds a menu entry and icon, and
@@ -340,10 +340,10 @@ interface, with no binding layer in another language:
 
 A packaged app can run in two ways:
 
-- **Hosted** — the window shows your deployed app. None of your code, data or
+- **Hosted.** The window shows your deployed app. None of your code, data or
   secrets ship inside it, and every deploy reaches every user at once. This is
   what `werb build` and `werb dist` produce.
-- **Local** — the runtime starts your app's own server on a free port and shows
+- **Local.** The runtime starts your app's own server on a free port and shows
   that. This is what `werb dev` does while you work.
 
 ## Platforms
@@ -357,13 +357,13 @@ A packaged app can run in two ways:
 | Linux, arm64 | 0.60 MB | WebKitGTK 4.1 | Ubuntu 22.04 |
 
 Every push runs each runtime on its own system and checks that a page appears,
-then installs each package the way a user would — opens the disk image,
-installs the `.deb`, runs Setup and Uninstall — and starts the installed app.
+then installs each package the way a user would (opens the disk image,
+installs the `.deb`, runs Setup and Uninstall) and starts the installed app.
 
 **What your users need**
 
 - **macOS** 11 or later. Nothing to install.
-- **Windows** 10 or 11 with WebView2 — part of Windows 11, and present on most
+- **Windows** 10 or 11 with WebView2, which is part of Windows 11 and present on most
   Windows 10 machines through Edge.
 - **Linux** with GTK 3 and WebKitGTK 4.1, glibc 2.35 or later (Ubuntu 22.04,
   Debian 12 and newer). The packages pull the libraries in by themselves.

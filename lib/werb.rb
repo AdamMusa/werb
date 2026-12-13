@@ -112,7 +112,7 @@ module Werb
     def window(**options) = @window.merge!(options.transform_keys(&:to_s))
 
     # app.splash background: "#0b1020", color: "#ffffff", text: "Starting…", html: "desktop/splash.html"
-    # app.splash false   — no splash: a hosted app is requested directly, which shows
+    # app.splash false     no splash: a hosted app is requested directly, which shows
     #                      its first page sooner but leaves the window empty until then.
     def splash(enabled = true, **options)
       @splash = enabled ? (@splash || {}).merge(options.transform_keys(&:to_s)) : false
