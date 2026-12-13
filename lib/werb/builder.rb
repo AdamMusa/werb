@@ -4,6 +4,7 @@ require "open3"
 require_relative "archive"
 require_relative "setup"
 require_relative "ios"
+require_relative "android"
 
 module Werb
   # Assembles the installable app: the shell, the settings and the icon.
@@ -41,15 +42,18 @@ module Werb
       when /\Awindows/ then build_windows
       when /\Alinux/   then build_linux
       when /\Aios/     then (@mobile = IOS.new(@config, platform: @platform, output: @output, dist: @dist, formats: @formats)).build
+      when /\Aandroid/ then (@mobile = Android.new(@config, platform: @platform, output: @output, dist: @dist, formats: @formats)).build
       else raise Error, "Unknown platform #{@platform}."
       end
     end
 
     # Something the developer should know about what was just built, or nil.
     def note
-      return unless @mobile.respond_to?(:unsigned?) && @mobile.unsigned?
-
-      "not signed, so it cannot be installed on an iPhone yet: set app.ios identity: and profile: in #{CONFIG_PATH} (docs/mobile.md)."
+      if @mobile.respond_to?(:unsigned?) && @mobile.unsigned?
+        "not signed, so it cannot be installed on an iPhone yet: set app.ios identity: and profile: in #{CONFIG_PATH} (docs/mobile.md)."
+      elsif @mobile.respond_to?(:debug_signed?) && @mobile.debug_signed?
+        "signed with a debug key: it installs on emulators and on your own phone. `werb dist android` signs it with your key (docs/mobile.md)."
+      end
     end
 
     private

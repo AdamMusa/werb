@@ -321,6 +321,8 @@ def page_tick(fd, events, data)
     page_loaded(url)
     $ticks = 0
   elsif url.start_with?("http")
+    # Back must not lead to the splash page.
+    java_void($webview, "clearHistory", "()V")
     page_loaded(url)
   end
   return 1 unless $first_page || $ticks > 1200

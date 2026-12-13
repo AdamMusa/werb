@@ -62,7 +62,7 @@ class Identity
     colors = "body{background:#{background || "#fff"};color:#{color || "#111"}}" if background || color
     icon = ""
     icon = "<img src=\"data:image/png;base64,#{Desktop.file_base64(@icon_path)}\" alt=\"\">" unless @icon_path.empty?
-    "<!doctype html><meta charset=utf-8><title>#{escape(@name)}</title><style>" \
+    "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>#{escape(@name)}</title><style>" \
       "html,body{height:100%;margin:0}" \
       "body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;font:500 15px system-ui,sans-serif}" \
       "#{colors}" \

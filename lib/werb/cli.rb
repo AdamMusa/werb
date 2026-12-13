@@ -22,6 +22,10 @@ module Werb
         werb build ios                            assemble the iPhone app into build/ (ios-simulator: for the Simulator)
         werb dist ios                             sign it and package an .ipa (needs app.ios identity: and profile:)
         werb dev ios --device "iPhone 17"         choose the simulator, by name or identifier
+        werb dev android                          run this app on the connected Android emulator or phone (needs adb)
+        werb preview android                      show the address from werb.rb there
+        werb build android                        assemble the .apk into build/, signed with a debug key
+        werb dist android                         sign it with your key (app.android keystore:) into dist/
 
       Packages made by `werb dist` (the first of each line is the default):
 
@@ -29,6 +33,7 @@ module Werb
         windows   --setup  --zip
         linux     --deb  --tar  --zip
         ios       --ipa
+        android   --apk
 
       For example:  werb dist linux --deb --tar      werb dist all
     TEXT
@@ -198,7 +203,7 @@ module Werb
 
     # Runs the app on a simulated phone, showing `url`.
     def run_on(system, config, url, options)
-      raise Error, "`werb dev android` and `werb preview android` are not there yet: see docs/mobile.md." unless system == "ios"
+      return run_on_android(config, url, options) if system == "android"
 
       platform = "ios-simulator-arm64"
       raise Error, "The iOS Simulator runs on a Mac with Apple Silicon and Xcode." unless Werb.platform == "macos-arm64"
@@ -210,6 +215,17 @@ module Werb
       Simulator.install(device, app)
       puts "#{config.name} is running in #{device["name"]}, showing #{url}"
       Simulator.launch(device, config.identifier, wait: !options[:detach])
+    end
+
+    def run_on_android(config, url, options)
+      platform = "android-arm64"
+      serial = Emulator.pick(options[:device] || ENV["WERB_ANDROID_DEVICE"])
+      apk = Android.new(config, platform: platform, output: File.join(File.expand_path("build"), platform), dist: File.expand_path("dist"), url: url).build[:app]
+      # The app reaches a server on this computer through adb, under the same address.
+      local = url[%r{\Ahttp://127\.0\.0\.1:(\d+)}, 1]
+      Emulator.launch(serial, apk, config.identifier, port: local)
+      puts "#{config.name} is running on #{serial}, showing #{url}"
+      Emulator.wait(serial, config.identifier) unless options[:detach]
     end
 
     # `werb dev`: the app from this folder, in a desktop window; `werb dev ios`: on a simulated phone.

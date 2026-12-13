@@ -318,6 +318,7 @@ class WerbTest < Minitest::Test
   def test_mobile_targets
     assert_equal ["ios-arm64"], Werb.resolve_targets(["ios"])
     assert_equal ["ios-simulator-arm64"], Werb.resolve_targets(["ios-simulator"])
+    assert_equal ["android-arm64"], Werb.resolve_targets(["android"])
     assert_empty Werb.resolve_targets(["all"]).select { Werb.mobile?(_1) }, "`all` means every desktop system"
   end
 
@@ -382,11 +383,120 @@ class WerbTest < Minitest::Test
     end
   end
 
+  # The files of an .apk, by name: [bytes, offset of the bytes in the .apk, stored?].
+  def apk_files(apk)
+    ending = apk.rindex("PK\x05\x06".b)
+    count, _, start = apk.byteslice(ending + 10, 10).unpack("vVV")
+    position, files = start, {}
+    count.times do
+      method, packed, name_size, extra_size, comment_size, offset = apk.byteslice(position + 10, 2).unpack1("v"), apk.byteslice(position + 20, 4).unpack1("V"),
+        *apk.byteslice(position + 28, 6).unpack("vvv"), apk.byteslice(position + 42, 4).unpack1("V")
+      name = apk.byteslice(position + 46, name_size)
+      local_name, local_extra = apk.byteslice(offset + 26, 4).unpack("vv")
+      data_at = offset + 30 + local_name + local_extra
+      data = apk.byteslice(data_at, packed)
+      files[name] = [method == 8 ? Zlib::Inflate.new(-Zlib::MAX_WBITS).inflate(data) : data, data_at, method.zero?]
+      position += 46 + name_size + extra_size + comment_size
+    end
+    [files, start]
+  end
+
+  # Checks the signature the way Android does, and answers the certificate that made it.
+  def apk_signer(apk)
+    _, central_at = apk_files(apk)
+    assert_equal "APK Sig Block 42", apk.byteslice(central_at - 16, 16)
+    size = apk.byteslice(central_at - 24, 8).unpack1("Q<")
+    block_at = central_at - size - 8
+    pair = apk.byteslice(block_at + 8, size - 24)
+    assert_equal 0x7109871a, pair.byteslice(8, 4).unpack1("V")
+    read = lambda do |bytes, at|
+      length = bytes.byteslice(at, 4).unpack1("V")
+      [bytes.byteslice(at + 4, length), at + 4 + length]
+    end
+    signers, = read.call(pair, 12)
+    signer, = read.call(signers, 0)
+    signed, at = read.call(signer, 0)
+    signatures, at = read.call(signer, at)
+    public_key, = read.call(signer, at)
+    signature, = read.call(read.call(signatures, 0).first, 4)
+    digests, at = read.call(signed, 0)
+    certificates, = read.call(signed, at)
+    digest, = read.call(read.call(digests, 0).first, 4)
+    certificate = OpenSSL::X509::Certificate.new(read.call(certificates, 0).first)
+    assert_equal certificate.public_key.public_to_der, public_key
+    assert certificate.public_key.verify(OpenSSL::Digest.new("SHA256"), signature, signed), "the signature does not match"
+    ending = apk.byteslice(apk.rindex("PK\x05\x06".b)..)
+    ending[16, 4] = [block_at].pack("V")
+    assert_equal Werb::Android.content_digest([apk.byteslice(0, block_at), apk.byteslice(central_at...apk.rindex("PK\x05\x06".b)), ending]), digest, "the contents do not match the signed digest"
+    certificate
+  end
+
+  def test_android_apk_is_assembled_and_signed_in_ruby
+    in_app do |dir|
+      ENV["WERB_HOME"] = "#{dir}/home"
+      configure(dir, %(  app.icon = "public/icon.png"\n  app.mobile orientation: :portrait, status_bar: :light\n  app.splash background: "#0b1020"))
+      result = builder(dir, "android-arm64").build
+      assert_equal "build/android-arm64/Blue Whale.apk", result[:app].delete_prefix("#{File.realpath(dir)}/")
+      apk = File.binread(result[:app])
+      files, = apk_files(apk)
+      assert_equal %w[AndroidManifest.xml assets/icon.png assets/werb.conf lib/arm64-v8a/libwerb.so res/icon.png resources.arsc], files.keys.sort
+      assert_includes files["assets/werb.conf"][0], "url=https://app.example.com\n"
+      assert_includes files["assets/werb.conf"][0], "mobile.status_bar=light\n"
+      assert_equal File.binread(Werb.shell("android-arm64")), files["lib/arm64-v8a/libwerb.so"][0]
+      # Android runs the library straight from the .apk: stored, and on a 16 KB boundary.
+      assert files["lib/arm64-v8a/libwerb.so"][2]
+      assert_equal 0, files["lib/arm64-v8a/libwerb.so"][1] % 16_384
+      assert_equal 0, files["resources.arsc"][1] % 4
+      manifest = files["AndroidManifest.xml"][0]
+      assert_equal [0x0003, 8, manifest.bytesize], manifest.unpack("vvV")
+      %w[com.example.bluewhale android.app.NativeActivity android.app.lib_name sp_Shell_s_created android.permission.INTERNET].each do |text|
+        assert_includes manifest, text.encode("UTF-16LE").b, "the manifest does not name #{text}"
+      end
+      refute_includes manifest, "usesCleartextTraffic".encode("UTF-16LE").b, "https needs no exception"
+      assert_equal "/C=US/O=Android/CN=Android Debug", apk_signer(apk).subject.to_s
+      assert_match(/debug key/, builder(dir, "android-arm64").tap(&:build).note)
+      assert_equal apk, File.binread(builder(dir, "android-arm64").build[:app]), "the same input must give the same .apk"
+
+      # For handing out: the developer's own key, from a PKCS #12 keystore.
+      error = assert_raises(Werb::Error) { builder(dir, "android-arm64", []).build }
+      assert_match(/app\.android keystore:/, error.message)
+      key = OpenSSL::PKey::RSA.new(2048)
+      certificate = OpenSSL::X509::Certificate.new
+      certificate.subject = certificate.issuer = OpenSSL::X509::Name.parse("/CN=Blue Whale Ltd")
+      certificate.public_key, certificate.serial, certificate.not_before, certificate.not_after = key.public_key, 1, Time.now - 60, Time.now + 3600
+      certificate.sign(key, OpenSSL::Digest.new("SHA256"))
+      File.binwrite("release.p12", OpenSSL::PKCS12.create("secret", "release", key, certificate).to_der)
+      configure(dir, %(  app.android keystore: "release.p12", password: "secret"))
+      release = builder(dir, "android-arm64", []).build[:apk]
+      assert_equal "dist/Blue Whale-1.0.0-android.apk", release.delete_prefix("#{File.realpath(dir)}/")
+      assert_equal "/CN=Blue Whale Ltd", apk_signer(File.binread(release)).subject.to_s
+      configure(dir, %(  app.android keystore: "release.p12", password: "wrong"))
+      assert_match(/could not be opened/, assert_raises(Werb::Error) { builder(dir, "android-arm64", []).build }.message)
+
+      configure(dir, %(  app.identifier = "com.blue-whale.app"))
+      assert_match(/only letters, numbers and underscores/, assert_raises(Werb::Error) { builder(dir, "android-arm64").build }.message)
+    ensure
+      ENV.delete("WERB_HOME")
+    end
+  end
+
+  def test_android_binary_xml
+    xml = Werb::Android.binary_xml(["manifest", { "versionCode" => 7, "package" => "a.b" }, [["application", { "label" => "A", "hasCode" => false, "icon" => Werb::Android::Reference.new(0x7f010000) }, []]]])
+    assert_equal [0x0003, 8, xml.bytesize], xml.unpack("vvV")
+    # The attribute numbers follow the strings, in the strings' order: label, icon, hasCode, versionCode.
+    pool_size = xml.byteslice(12, 4).unpack1("V")
+    assert_equal [0x0180, 8, 24, 0x01010001, 0x01010002, 0x0101000c, 0x0101021b], xml.byteslice(8 + pool_size, 24).unpack("vvVV4")
+    assert_includes xml, [0x7f010000].pack("V")
+    table = Werb::Android.resource_table("a.b", "res/icon.png")
+    assert_equal [0x0002, 12, table.bytesize, 1], table.unpack("vvVV")
+    assert_includes table, "res/icon.png"
+  end
+
   # The promise of the project: every source file is Ruby.
   def test_every_source_file_is_ruby
     other = Dir.chdir(ROOT) { Dir.glob("{lib,exe,shell,test}/**/*.{c,h,m,mm,cc,cpp,rs,go,js,ts,sh,swift,zig}") }
     assert_empty other
-    assert_equal %w[desktop_core.rb desktop_linux.rb desktop_macos.rb desktop_windows.rb identity.rb mobile.rb mobile_ios.rb setup_windows.rb shell.rb], Dir.children("#{ROOT}/shell").sort
+    assert_equal %w[desktop_core.rb desktop_linux.rb desktop_macos.rb desktop_windows.rb identity.rb mobile.rb mobile_android.rb mobile_ios.rb setup_windows.rb shell.rb], Dir.children("#{ROOT}/shell").sort
     Dir["#{ROOT}/{lib,shell,test}/**/*.rb"].each do |file|
       assert system(RbConfig.ruby, "-c", file, out: File::NULL, err: File::NULL), "#{file} is not valid Ruby"
     end

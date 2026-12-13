@@ -30,7 +30,7 @@ module Werb
   # draws the app. One prebuilt shell is needed per platform.
   DESKTOP_PLATFORMS = %w[macos-arm64 macos-x86_64 windows-x86_64 linux-x86_64 linux-arm64].freeze
   # Phones and tablets. The Simulator is a platform of its own: it runs on the Mac.
-  MOBILE_PLATFORMS = %w[ios-arm64 ios-simulator-arm64 android-arm64 android-x86_64].freeze
+  MOBILE_PLATFORMS = %w[ios-arm64 ios-simulator-arm64 android-arm64].freeze
   PLATFORMS = (DESKTOP_PLATFORMS + MOBILE_PLATFORMS).freeze
 
   def self.mobile?(platform) = platform.start_with?("ios", "android")

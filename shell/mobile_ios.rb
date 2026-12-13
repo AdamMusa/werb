@@ -56,6 +56,7 @@ module ObjC
   attach_function :msg_pp, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer], :pointer
   attach_function :msg_s, :objc_msgSend, [:pointer, :pointer, :string], :pointer
   attach_function :msg_l, :objc_msgSend, [:pointer, :pointer, :long], :pointer
+  attach_function :msg_long, :objc_msgSend, [:pointer, :pointer], :long
   attach_function :msg_pl, :objc_msgSend, [:pointer, :pointer, :pointer, :long], :pointer
   attach_function :msg_ppl, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer, :long], :pointer
   attach_function :msg_pplp, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer, :long, :pointer], :pointer
@@ -83,6 +84,7 @@ $status_bar = ""
 $edge_to_edge = false
 $follow_page = true
 $controller = nil
+$splash_view = nil
 $scene_class = nil
 $waiting_reply = nil # the page's alert() or confirm(), waiting for its answer
 $waiting_kind = ""
@@ -144,14 +146,42 @@ def scene_connected(delegate, command, scene, session, options)
   pin($webview, guide, "leadingAnchor")
   pin($webview, guide, "trailingAnchor")
 
-  Desktop.load_html($splash_html)
+  # The splash is a web view of its own, laid over the app's until the first
+  # page is up: that way it is never a page one can swipe back to.
+  $splash_view = ObjC.msg_rect_p(ObjC.msg(objc_class("WKWebView"), selector("alloc")), selector("initWithFrame:configuration:"), ObjC.Rect_new, ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new")))
+  ObjC.msg_p($splash_view, selector("setNavigationDelegate:"), delegate)
+  # Until its page is drawn it shows the colour behind it, not a white sheet.
+  ObjC.msg_l($splash_view, selector("setOpaque:"), 0)
+  ObjC.msg_l($splash_view, selector("setTag:"), 1)
+  ObjC.msg_p($splash_view, selector("setBackgroundColor:"), background)
+  ObjC.msg_l($splash_view, selector("setTranslatesAutoresizingMaskIntoConstraints:"), 0)
+  ObjC.msg_l(ObjC.msg($splash_view, selector("scrollView")), selector("setContentInsetAdjustmentBehavior:"), 2)
+  ObjC.msg_p($root_view, selector("addSubview:"), $splash_view)
+  pin($splash_view, $root_view, "topAnchor")
+  pin($splash_view, $root_view, "bottomAnchor")
+  pin($splash_view, $root_view, "leadingAnchor")
+  pin($splash_view, $root_view, "trailingAnchor")
+  ObjC.msg_pp($splash_view, selector("loadHTMLString:baseURL:"), ns_string($splash_html), nil)
+
   ObjC.msg_p($window, selector("setRootViewController:"), $controller)
   ObjC.msg($window, selector("makeKeyAndVisible"))
   note "window created"
 end
 
+def remove_splash
+  return if $splash_view == nil
+
+  ObjC.msg($splash_view, selector("removeFromSuperview"))
+  $splash_view = nil
+end
+
 def page_finished(delegate, command, webview, navigation)
-  page_loaded(ruby_string(ObjC.msg(ObjC.msg(webview, selector("URL")), selector("absoluteString"))))
+  # The splash view is told apart by its tag (1); the app's web view has none.
+  return page_loaded("about:blank") if ObjC.msg_long(webview, selector("tag")) == 1
+
+  url = ruby_string(ObjC.msg(ObjC.msg(webview, selector("URL")), selector("absoluteString")))
+  remove_splash
+  page_loaded(url)
 end
 
 # The web view has worked out the page's background colour: once the app is
