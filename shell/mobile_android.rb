@@ -430,6 +430,8 @@ module Desktop
       java_void(frame, "setBackgroundColor", "(I)V")
       status_bar = dark?(background) ? "light" : "dark" if status_bar.empty?
     end
+    # With no colour asked for, the app's theme is the light one: dark icons show on it.
+    status_bar = "dark" if status_bar.empty?
     object0($webview)
     java_void(frame, "addView", "(Landroid/view/View;)V")
 

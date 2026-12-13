@@ -177,6 +177,8 @@ def remove_splash
   return if $splash_view == nil
 
   ObjC.msg($splash_view, selector("removeFromSuperview"))
+  # Let go of it, so that iOS ends the process that drew it.
+  ObjC.msg($splash_view, selector("release"))
   $splash_view = nil
 end
 
