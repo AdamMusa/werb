@@ -476,6 +476,14 @@ class WerbTest < Minitest::Test
     refute Werb::Config.new(".", "bundle" => {}).bundle_ignores?("docs/manual.md"), "only the app's own list names docs"
   end
 
+  def test_gems_that_open_a_library_at_run_time_are_pointed_out
+    Dir.mktmpdir do |dir|
+      assert_empty Werb::Bundle.notes(dir)
+      File.write("#{dir}/Gemfile.lock", "GEM\n  specs:\n    image_processing (1.14.0)\n      ruby-vips (>= 2.0.17, < 3)\n    ruby-vips (2.2.5)\n    sinatra (4.0.0)\n")
+      assert_equal ["ruby-vips looks for libvips on the user's computer when it runs; libvips is not in the package."], Werb::Bundle.notes(dir)
+    end
+  end
+
   def test_the_data_folder_is_the_users_own_on_each_system
     id = "com.example.seaotter"
     assert_equal "/Users/ada/Library/Application Support/#{id}", Werb::Config.data_folder(id, "macos-arm64", "HOME" => "/Users/ada")

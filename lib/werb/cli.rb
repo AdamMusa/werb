@@ -345,6 +345,7 @@ module Werb
         result = Builder.new(config, output: output, dist: dist, platform: platform, formats: wanted, log: ->(step) { puts "#{step}…" }).build
         puts "#{package ? "Packaged" : "Built"} #{config.name} #{config.version} for #{platform}, #{config.bundled? ? "with the app, its Ruby and its gems inside" : "showing #{config.url}"}"
         result.each_value { |path| puts "  #{path.delete_prefix("#{Dir.pwd}/")}  (#{megabytes(path)} MB)" }
+        Bundle.notes(config.root).each { puts "  Note: #{_1}" } if config.bundled?
         note = File.join(File.dirname(Werb.shell(platform)), "UNTESTED")
         puts "  Note: #{File.read(note).strip}" if File.exist?(note)
       end

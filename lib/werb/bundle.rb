@@ -21,6 +21,19 @@ module Werb
     # loader. Everything else a program names is copied into the package.
     LINUX_SYSTEM = /\A(linux-vdso|linux-gate|ld-linux|ld-musl|libc|libm|libdl|libpthread|librt|libresolv|libutil|libnsl|libanl|libBrokenLocale)[.-]/
 
+    # Gems that look for a library on the computer only when they run. werb
+    # follows what a gem is linked to, and cannot see these.
+    OPENED_AT_RUN_TIME = { "ruby-vips" => "libvips", "mini_magick" => "ImageMagick", "rmagick" => "ImageMagick" }.freeze
+
+    # What the developer should know about this app's gems, one line each.
+    def self.notes(root)
+      lock = File.join(root, "Gemfile.lock")
+      gems = File.file?(lock) ? File.binread(lock) : ""
+      OPENED_AT_RUN_TIME.select { |gem, _| gems.match?(/^    #{Regexp.escape(gem)} /) }.map do |gem, library|
+        "#{gem} looks for #{library} on the user's computer when it runs; #{library} is not in the package."
+      end
+    end
+
     def initialize(config, platform:, cache:, skip: [], log: nil)
       @config, @platform, @cache, @skip, @log = config, platform, cache, skip, log
     end
