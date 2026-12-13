@@ -376,14 +376,7 @@ The runtime's source is in `shell/`, about 1,400 lines of Ruby:
 | `desktop_windows.rb` | Win32, COM and WebView2 |
 | `setup_windows.rb` | The Windows installer and uninstaller |
 
-Compiling it needs [Spinel](https://github.com/matz/spinel):
-
-```bash
-SPINEL=/path/to/spinel bundle exec rake shell
-```
-
-The program lands in `build/`. Point the gem at freshly built runtimes with
-`WERB_SHELLS=/path/to/shells`.
+`werb configure` compiles it for this computer.
 
 On Windows the runtime loads Microsoft's `WebView2Loader.dll`, which ships
 beside it under Microsoft's licence. It is the one file here that is not ours.
