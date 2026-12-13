@@ -96,8 +96,8 @@ smaller than Electron.
 |---|---:|---:|---:|
 | **werb** | **905 ms** (880–948) | 28 MB | 145 MB |
 | Rust (wry + tao) | 927 ms (888–956) | 28 MB | 145 MB |
-| Tauri 2 | 950 ms (947–1004) | 27 MB | 104 MB ¹ |
-| Flutter | 1019 ms (1001–1390) | 32 MB | 109 MB ¹ |
+| Tauri 2 | 950 ms (947–1004) | 27 MB | being re-measured ¹ |
+| Flutter | 1019 ms (1001–1390) | 32 MB | being re-measured ¹ |
 | Electron | 1056 ms (896–1168) | 43 MB | 216 MB |
 | Ruflet | 1222 ms (1200–1928) | 91 MB | 210 MB ² |
 
@@ -115,9 +115,9 @@ werb changes is everything around the web view — the size of what you ship,
 the toolchain you need, and the language you work in. Electron pays for
 carrying its own browser in both size and memory.
 
-¹ In four of the five runs the Tauri and Flutter windows stayed blank behind
-other windows, so their web-engine memory is understated; with the page
-drawn they would sit near werb and Rust.<br>
+¹ In the first run the Tauri and Flutter windows stayed blank behind other
+windows, which made them look lighter than they are. They are being measured
+again with the page drawn.<br>
 ² Ruflet 0.0.23 did not build as published on this toolchain and needed local
 patches; its row is not reproducible from the released gems alone.
 
