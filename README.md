@@ -67,10 +67,56 @@ Packaged My App 1.0.0 for linux-x86_64, showing https://app.example.com
 
 ## Benchmarks
 
-Measurements against Electron, Tauri, Flutter, native Rust and Ruflet are being
-run and will be published here.
+Six ways to put the same web app in a desktop window, measured the same way.
+Each app opens one 1200 × 800 window on <https://alkimist.dev/>, a production
+Rails app. Apple M2, macOS 27, five runs each after a warm-up, taken in
+rotation so that network swings fall on every tool alike.
 
-<!-- BENCHMARKS -->
+### Footprint
+
+| | App size | Download | Web engine | To build it you install |
+|---|---:|---:|---|---|
+| **werb** | **0.47 MB** | **0.24 MB** | the system's | Ruby |
+| Rust (wry + tao) | 0.72 MB | 0.35 MB | the system's | Rust, Xcode tools |
+| Tauri 2 | 3.2 MB | 1.3 MB | the system's | Rust, Node, Xcode tools |
+| Flutter | 38.8 MB | 15.5 MB | the system's | Flutter SDK, Xcode |
+| Ruflet | 82.5 MB | 32.3 MB | the system's | Ruby, Flutter SDK, Xcode, CocoaPods |
+| Electron | 263.6 MB | 119.2 MB | bundled Chromium | Node |
+
+Werb is the smallest by a wide margin: about a third smaller than hand-written
+Rust, 7 times smaller than Tauri, 80 times smaller than Flutter and 560 times
+smaller than Electron.
+
+### Start-up and memory
+
+| | Launch to page loaded | Memory, app process | Memory, whole app |
+|---|---:|---:|---:|
+| **werb** | **905 ms** (880–948) | 28 MB | 249 MB |
+| Rust (wry + tao) | 927 ms (888–956) | 28 MB | 251 MB |
+| Tauri 2 | 950 ms (947–1004) | 27 MB | 241 MB ¹ |
+| Flutter | 1019 ms (1001–1390) | 32 MB | 253 MB ¹ |
+| Electron | 1056 ms (896–1168) | 43 MB | 471 MB |
+| Ruflet | 1222 ms (1200–1928) | 91 MB | 316 MB ² |
+
+*Launch to page loaded*: median (range), from starting the program to its
+"page finished loading" event; the page comes over the internet.
+*App process*: the memory the tool itself is charged (`phys_footprint`).
+*Whole app*: resident memory of the app plus the web engine's helper processes.
+
+**How to read this.** Werb, Rust and Tauri all draw with the same system web
+view, and once a page is on screen that web view is nearly all of the cost:
+the three are level on start-up and memory, within the run-to-run spread. What
+werb changes is everything around the web view — the size of what you ship,
+the toolchain you need, and the language you work in. Electron pays for
+carrying its own browser: roughly twice the memory and 560 times the size.
+
+¹ In four of the five runs the Tauri and Flutter windows stayed blank behind
+other windows, so their memory figures are probably about 10 MB low.<br>
+² Ruflet 0.0.23 did not build as published on this toolchain and needed local
+patches; its row is not reproducible from the released gems alone.
+
+Full method, raw numbers and every caveat: [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
+The harness is [benchmarks/harness.rb](benchmarks/harness.rb).
 
 ## Commands
 
