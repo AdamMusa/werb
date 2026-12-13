@@ -74,33 +74,32 @@ rotation so that network swings fall on every tool alike.
 
 ### Footprint
 
-| | App size | Download | Engines shipped inside | To build it you install |
-|---|---:|---:|---|---|
-| **werb** | **0.47 MB** | **0.24 MB** | none | Ruby |
-| Rust (wry + tao) | 0.72 MB | 0.35 MB | none | Rust, Xcode tools |
-| Tauri 2 | 3.2 MB | 1.3 MB | none | Rust, Node, Xcode tools |
-| Flutter | 38.8 MB | 15.5 MB | Flutter's own rendering engine | Flutter SDK, Xcode |
-| Ruflet | 82.5 MB | 32.3 MB | Flutter's engine and a Ruby runtime | Ruby, Flutter SDK, Xcode, CocoaPods |
-| Electron | 263.6 MB | 119.2 MB | a whole browser (Chromium) and Node | Node |
+| | App size | Compared with werb | Download | Engines shipped inside | To build it you install |
+|---|---:|---:|---:|---|---|
+| **werb** | **0.47 MB** | — | **0.24 MB** | none | Ruby |
+| Rust (wry + tao) | 0.72 MB | 1.6× larger | 0.35 MB | none | Rust, Xcode tools |
+| Tauri 2 | 3.2 MB | 6.9× larger | 1.3 MB | none | Rust, Node, Xcode tools |
+| Flutter | 38.8 MB | 83× larger | 15.5 MB | Flutter's own rendering engine | Flutter SDK, Xcode |
+| Ruflet | 82.5 MB | 177× larger | 32.3 MB | Flutter's engine and a Ruby runtime | Ruby, Flutter SDK, Xcode, CocoaPods |
+| Electron | 263.6 MB | 564× larger | 119.2 MB | a whole browser (Chromium) and Node | Node |
 
 All six draw the page with a web view; five of them use the one built into
 macOS (Flutter and Ruflet through a plugin, on top of the engine they ship for
-their own interface), and Electron brings its own. Werb is the smallest by a
-wide margin: about a third smaller than hand-written
-Rust, 7 times smaller than Tauri, 80 times smaller than Flutter and 560 times
-smaller than Electron.
+their own interface), and Electron brings its own.
 
 ### Start-up and memory
 
-| | Launch to page loaded | Memory, the app itself | Memory, with the web engine |
-|---|---:|---:|---:|
-| **werb** | **1046 ms** (1011–1153) | **24 MB** ² | **145 MB** |
-| Tauri 2 | 1170 ms (1061–1467) | 27 MB | 149 MB |
-| Rust (wry + tao) | 1360 ms (992–1807) | 25 MB | 151 MB |
-| Flutter | 1489 ms (1142–2908) | 33 MB | 160 MB |
-| Ruflet | 1525 ms (1347–1591) | 78 MB | 205 MB ¹ |
-| Electron | 1598 ms (1312–2031) | 41 MB | 215 MB |
+| | Launch to page loaded | werb is | Memory, the app itself | Memory, with the web engine | werb uses |
+|---|---:|---:|---:|---:|---:|
+| **werb** | **1046 ms** (1011–1153) | — | **24 MB** ² | **145 MB** | — |
+| Tauri 2 | 1170 ms (1061–1467) | 1.12× faster | 27 MB | 149 MB | 3% less |
+| Rust (wry + tao) | 1360 ms (992–1807) | 1.30× faster | 25 MB | 151 MB | 4% less |
+| Flutter | 1489 ms (1142–2908) | 1.42× faster | 33 MB | 160 MB | 10% less |
+| Ruflet | 1525 ms (1347–1591) | 1.46× faster | 78 MB | 205 MB ¹ | 29% less |
+| Electron | 1598 ms (1312–2031) | 1.53× faster | 41 MB | 215 MB | 32% less |
 
+*werb is … faster* compares median start-up times; *werb uses … less* compares
+memory with the web engine.
 *Launch to page loaded*: median (range) of five runs, from opening the app to
 its "page finished loading" event; the page comes over the internet.
 *Memory*: what macOS charges each process (`phys_footprint`, the figure
