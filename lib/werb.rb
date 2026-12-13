@@ -76,8 +76,10 @@ module Werb
       matches = PLATFORMS.select { |candidate| candidate.start_with?("#{name}-") }
       raise Error, "Unknown target #{name.inspect}. Use macos, windows, linux, ios, android, all, or one of: #{PLATFORMS.join(", ")}." if matches.empty?
 
-      # Prefer this machine's processor, then whichever shell exists.
-      cpu = platform.split("-").last
+      # Prefer this machine's processor, then whichever shell exists. (Not for
+      # phones: a phone's processor is not this machine's, and one Android app
+      # carries the runtime for every processor anyway.)
+      cpu = mobile?(matches.first) ? "arm64" : platform.split("-").last
       [matches.find { _1.end_with?(cpu) && File.file?(shell_path(_1)) } || matches.find { File.file?(shell_path(_1)) } || matches.first]
     end.uniq
   end
