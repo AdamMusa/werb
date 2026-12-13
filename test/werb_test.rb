@@ -205,7 +205,7 @@ class WerbTest < Minitest::Test
         "app.description = \"two\\nlines\"" => /app\.description must be one line/ }.each do |line, message|
         error = assert_raises(Werb::Error, line) { configure(dir, "  #{line}").validate! }
         assert_match(message, error.message)
-        assert_match(%r{\Aconfig/werb\.rb: }, error.message)
+        assert_match(/\Awerb\.rb: /, error.message)
       end
     end
   end
@@ -260,6 +260,48 @@ class WerbTest < Minitest::Test
       rpm = builder(dir, "linux-x86_64", ["rpm"]).build[:rpm]
       assert_equal "blue-whale-1.0.0-1.x86_64.rpm", File.basename(rpm)
       assert_equal "\xED\xAB\xEE\xDB".b, File.binread(rpm, 4)
+    end
+  end
+
+  def test_new_creates_an_app_that_is_ready_to_package
+    Dir.mktmpdir do |dir|
+      Dir.chdir(dir) do
+        out, = capture_io { Werb::CLI.new.run(%w[new sea_otter]) }
+        assert_match(/werb dev/, out)
+        assert_equal %w[.gitignore Gemfile app.rb config.ru public views werb.rb], Dir.children("sea_otter").sort
+        assert_equal [256, 256], Werb::Archive.png_size(File.binread("sea_otter/public/icon.png"))
+        config = Werb::Config.load("sea_otter")
+        assert_equal "Sea Otter", config.name
+        assert_equal "bundle exec rackup -o 127.0.0.1 -p %{port}", config.server
+        assert_raises(Werb::Error) { Werb::CLI.new.run(%w[new sea_otter]) }
+        # Once it has an address it packages, icon and all.
+        File.write("sea_otter/werb.rb", File.read("sea_otter/werb.rb").sub('app.url = ""', 'app.url = "https://otter.example.com"'))
+        Dir.chdir("sea_otter") { capture_io { Werb::CLI.new.run(%w[dist linux-x86_64 --deb]) } }
+        assert File.exist?("sea_otter/dist/sea-otter_1.0.0_amd64.deb")
+        refute_includes File.read("sea_otter/build/linux-x86_64/sea-otter/desktop.conf"), "rackup"
+      end
+    end
+  end
+
+  def test_init_knows_rails_sinatra_and_rack
+    { { "bin/rails" => "", "config/application.rb" => "module BlueWhale\nend\n" } => ["config/werb.rb", "Rails", nil],
+      { "config.ru" => "run App", "Gemfile" => "gem \"sinatra\"" } => ["werb.rb", "Sinatra", "bundle exec rackup -o 127.0.0.1 -p %{port}"],
+      { "config.ru" => "run App" } => ["werb.rb", "Rack", "bundle exec rackup -o 127.0.0.1 -p %{port}"],
+      { "app.rb" => "", "Gemfile" => "gem 'sinatra'" } => ["werb.rb", "Sinatra", "bundle exec ruby app.rb -o 127.0.0.1 -p %{port}"],
+      { "hello.rb" => "" } => ["werb.rb", "Ruby", nil] }.each do |files, (path, framework, server)|
+      Dir.mktmpdir do |dir|
+        app = File.join(dir, "blue_whale")
+        files.each { |name, body| FileUtils.mkdir_p(File.dirname("#{app}/#{name}")) && File.write("#{app}/#{name}", body) }
+        Dir.chdir(app) do
+          out, = capture_io { Werb::CLI.new.run(%w[init --url https://x.example.com]) }
+          assert_match(/Wrote #{Regexp.escape(path)} for “Blue Whale” \(#{framework} app\)/, out)
+          config = Werb::Config.load(app)
+          assert_equal "Blue Whale", config.name
+          server ? assert_equal(server, config.server) : assert_nil(config.server)
+          assert config.validate!
+          assert_raises(Werb::Error) { Werb::CLI.new.run(%w[init]) }
+        end
+      end
     end
   end
 

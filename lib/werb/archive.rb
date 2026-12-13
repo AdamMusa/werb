@@ -96,6 +96,30 @@ module Werb
       parts.each_index.map { |i| "/" + parts[0..i].join("/") }
     end
 
+    # A PNG written from scratch: the icon a new app starts with — a rounded
+    # square in Ruby red with a lighter window shape on it.
+    def sample_icon(size = 256)
+      rows = Array.new(size) do |y|
+        row = "\0".b
+        size.times do |x|
+          dx, dy = [28 - x, 0, x - (size - 29)].max, [28 - y, 0, y - (size - 29)].max
+          inside = dx * dx + dy * dy <= 28 * 28
+          window = x.between?(56, 199) && y.between?(72, 183)
+          bar = window && y < 96
+          shade = 200 - y * 60 / size
+          row << (if !inside then [0, 0, 0, 0]
+                  elsif bar then [255, 255, 255, 255]
+                  elsif window then [255, 236, 236, 255]
+                  else [shade, 30, 45, 255]
+                  end).pack("C4")
+        end
+        row
+      end
+      chunk = ->(type, data) { [data.bytesize].pack("N") + type + data + [Zlib.crc32(type + data)].pack("N") }
+      "\x89PNG\r\n\x1a\n".b + chunk.call("IHDR".b, [size, size, 8, 6, 0, 0, 0].pack("NNC5")) +
+        chunk.call("IDAT".b, Zlib::Deflate.deflate(rows.join, Zlib::BEST_COMPRESSION)) + chunk.call("IEND".b, "".b)
+    end
+
     # Width and height of a PNG, read from its header.
     def png_size(png)
       png.byteslice(0, 8) == "\x89PNG\r\n\x1a\n".b ? png.byteslice(16, 8).unpack("NN") : nil

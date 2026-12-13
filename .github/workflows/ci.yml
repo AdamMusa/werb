@@ -29,6 +29,7 @@ jobs:
       matrix:
         include:
           - { os: macos-latest,     shell: shells/macos-arm64/werb }
+          - { os: macos-15-intel,   shell: shells/macos-x86_64/werb }
           - { os: ubuntu-22.04,     shell: shells/linux-x86_64/werb }
           - { os: ubuntu-22.04-arm, shell: shells/linux-arm64/werb }
           - { os: windows-latest,   shell: shells/windows-x86_64/werb.exe }

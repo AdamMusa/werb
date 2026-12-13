@@ -5,7 +5,13 @@ require_relative "werb/version"
 module Werb
   class Error < StandardError; end
 
-  CONFIG_PATH = "config/werb.rb"
+  # The settings file: config/werb.rb where the app has a config folder
+  # (Rails), werb.rb at the top of the app otherwise (Sinatra, Rack, …).
+  CONFIG_PATHS = %w[config/werb.rb werb.rb].freeze
+  CONFIG_PATH = "werb.rb" # how messages name it
+
+  def self.config_path(root = Dir.pwd) = CONFIG_PATHS.find { File.file?(File.join(root, _1)) }
+  def self.new_config_path(root = Dir.pwd) = File.directory?(File.join(root, "config")) ? CONFIG_PATHS[0] : CONFIG_PATHS[1]
   ROOT = File.expand_path("..", __dir__)
 
   # "macos-arm64", "linux-x86_64", "windows-x86_64", ...
@@ -67,7 +73,7 @@ module Werb
   #     app.window width: 1200, height: 800
   #   end
   class Settings
-    attr_accessor :name, :url, :identifier, :version,
+    attr_accessor :name, :url, :identifier, :version, :server,
                   :description, :publisher, :email, :license, :homepage, :copyright
     attr_writer :icon
     alias author= publisher=
@@ -102,7 +108,7 @@ module Werb
     end
 
     def to_h
-      { "name" => name, "url" => url, "identifier" => identifier, "version" => version, "icon" => icon,
+      { "name" => name, "url" => url, "server" => server, "identifier" => identifier, "version" => version, "icon" => icon,
         "description" => description, "publisher" => publisher, "email" => email, "license" => license,
         "homepage" => homepage, "categories" => @categories, "copyright" => copyright, "icons" => @icons,
         "window" => @window, "splash" => @splash }.reject { |_, value| value.nil? || value == {} }
@@ -136,8 +142,8 @@ module Werb
     attr_reader :root, :data
 
     def self.load(root = Dir.pwd)
-      path = File.join(root, CONFIG_PATH)
-      raise Error, "#{CONFIG_PATH} not found. Run `werb init` first." unless File.exist?(path)
+      relative = Werb.config_path(root) or raise Error, "#{CONFIG_PATH} not found. Run `werb init` first."
+      path = File.join(root, relative)
 
       Werb.instance_variable_set(:@settings, nil)
       Kernel.load(path)
@@ -161,6 +167,9 @@ module Werb
     # The settings in the form the native shell reads.
     def to_conf = Werb.conf(shell_data)
     def shell_data = data.slice(*SHELL_KEYS).merge("name" => name)
+
+    # How `werb dev` starts the app on this computer; %{port} is filled in.
+    def server = data["server"]
 
     def description = data["description"] || "#{name} desktop app"
     def homepage    = data["homepage"]
@@ -223,7 +232,7 @@ module Werb
     # "module Alkimist" in config/application.rb, else the folder name.
     def self.guess_name(root)
       application = File.join(root, "config/application.rb")
-      from_module = File.read(application)[/^module (\w+)/, 1] if File.exist?(application)
+      from_module = File.read(application)[/^module (\w+)/, 1] if File.exist?(application) && File.exist?(File.join(root, "bin/rails"))
       (from_module || File.basename(File.expand_path(root))).gsub(/([a-z])([A-Z])/, '\1 \2').tr("_-", "  ").split.map(&:capitalize).join(" ")
     end
   end
