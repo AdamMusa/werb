@@ -97,7 +97,7 @@ module Werb
 
     def initialize
       @window, @splash, @icons, @categories = {}, {}, {}, nil
-      @mobile, @ios, @android, @icon_art = {}, {}, {}, {}
+      @mobile, @ios, @android, @icon_art, @permissions = {}, {}, {}, {}, {}
     end
 
     # app.icon = "public/icon.png"          one PNG, converted for every system
@@ -142,6 +142,12 @@ module Werb
     #   build:        the build number, when a store wants one beside the version
     def mobile(**options) = @mobile.merge!(options.to_h { |key, value| [key.to_s, value.is_a?(Symbol) ? value.to_s : value] })
 
+    # app.permissions camera: "To scan receipts", microphone: "To record voice notes"
+    #   What the page may ask the phone for, each with the reason shown to the
+    #   user (iOS shows it; Android asks in its own words): camera, microphone,
+    #   location, photos (saving pictures to the library, iOS).
+    def permissions(**reasons) = @permissions.merge!(reasons.transform_keys(&:to_s))
+
     # app.ios identity: "Apple Distribution: Your Company (TEAMID)", profile: "ios/app.mobileprovision"
     def ios(**options) = @ios.merge!(options.transform_keys(&:to_s))
 
@@ -151,7 +157,7 @@ module Werb
     def to_h
       { "name" => name, "url" => url, "server" => server, "identifier" => identifier, "version" => version, "icon" => icon,
         "description" => description, "publisher" => publisher, "email" => email, "license" => license,
-        "homepage" => homepage, "categories" => @categories, "copyright" => copyright, "icons" => @icons, "icon_art" => @icon_art,
+        "homepage" => homepage, "categories" => @categories, "copyright" => copyright, "icons" => @icons, "icon_art" => @icon_art, "permissions" => @permissions,
         "window" => @window, "splash" => @splash, "mobile" => @mobile, "ios" => @ios, "android" => @android }.reject { |_, value| value.nil? || value == {} }
     end
   end
@@ -263,6 +269,10 @@ module Werb
           problem("app.splash colours must look like \"#0b1020\" (#{color.inspect} does not)") unless color.to_s.match?(/\A#\h{6}\z/)
         end
       end
+      permissions.each do |name, reason|
+        problem("app.permissions does not know #{name}: (it knows #{PERMISSIONS.join(", ")})") unless PERMISSIONS.include?(name)
+        problem("app.permissions #{name}: needs the reason shown to the user, as text") if reason.to_s.strip.empty? || reason.to_s.match?(/[\r\n\0]/)
+      end
       mobile = data["mobile"] || {}
       unknown = mobile.keys - %w[orientation status_bar background edge_to_edge build]
       problem("app.mobile does not know #{unknown.first}: (it knows orientation, status_bar, background, edge_to_edge, build)") unless unknown.empty?
@@ -285,6 +295,9 @@ module Werb
     def identifier = data["identifier"] || "com.example.#{name.downcase.gsub(/[^a-z0-9]+/, "")}"
     # The one PNG every system's icon is made from.
     def icon_path  = Config.existing(root, data["icon"], "public/icon.png", "public/apple-touch-icon.png")
+    PERMISSIONS = %w[camera microphone location photos].freeze
+    # What the page may ask the phone for: { "camera" => "the reason shown" }.
+    def permissions = data["permissions"] || {}
     def icon_background = (data["icon_art"] || {})["background"]
     def icon_monochrome_path = Config.existing(root, (data["icon_art"] || {})["monochrome"])
     # The splash settings as a Hash ({} when there are none), or false for `app.splash false`.

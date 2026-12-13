@@ -390,7 +390,7 @@ class WerbTest < Minitest::Test
     skip "an iOS app is assembled on a Mac" unless RUBY_PLATFORM.include?("darwin")
     in_app do |dir|
       phone_icon
-      configure(dir, %(  app.icon = "public/icon.png"\n  app.version = "2.3.4"\n  app.mobile orientation: :portrait, status_bar: :light, build: 56\n  app.splash background: "#0b1020"))
+      configure(dir, %(  app.icon = "public/icon.png"\n  app.version = "2.3.4"\n  app.mobile orientation: :portrait, status_bar: :light, build: 56\n  app.splash background: "#0b1020"\n  app.permissions camera: "To scan receipts"))
       app = builder(dir, "ios-simulator-arm64").build[:app]
       assert_equal "\xCF\xFA\xED\xFE".b, File.binread("#{app}/BlueWhale", 4)
       conf = File.read("#{app}/werb.conf")
@@ -403,6 +403,7 @@ class WerbTest < Minitest::Test
       assert_equal "com.example.bluewhale", info["CFBundleIdentifier"]
       assert_equal "BlueWhale", info["CFBundleExecutable"]
       assert_equal ["2.3.4", "56"], info.values_at("CFBundleShortVersionString", "CFBundleVersion")
+      assert_equal ["To scan receipts", nil], info.values_at("NSCameraUsageDescription", "NSMicrophoneUsageDescription")
       assert_equal %w[UIInterfaceOrientationPortrait], info["UISupportedInterfaceOrientations"]
       assert_equal "RubySceneDelegate", info.dig("UIApplicationSceneManifest", "UISceneConfigurations", "UIWindowSceneSessionRoleApplication", 0, "UISceneDelegateClassName")
       assert_equal ["iPhoneSimulator"], info["CFBundleSupportedPlatforms"]
@@ -557,6 +558,8 @@ class WerbTest < Minitest::Test
         %(app.icon "public/icon.png", monochrome: "missing.png") => /monochrome: was not found/,
         %(app.splash image: "missing.png") => /app\.splash image: was not found/,
         %(app.splash dark: "black") => /app\.splash dark: must be colours/,
+        %(app.permissions contacts: "x") => /app\.permissions does not know contacts/,
+        %(app.permissions camera: "") => /camera: needs the reason/,
         %(app.splash dark: { background: "black" }) => /app\.splash colours must look like/ }.each do |line, message|
         assert_match message, assert_raises(Werb::Error) { configure(dir, "  #{line}").validate! }.message
       end
@@ -619,14 +622,14 @@ class WerbTest < Minitest::Test
     in_app do |dir|
       ENV["WERB_HOME"] = "#{dir}/home"
       phone_icon
-      settings = %(  app.icon "public/icon.png", background: "#102030"\n  app.version = "2.3.4"\n  app.mobile orientation: :portrait, status_bar: :light, build: 56\n  app.splash background: "#0b1020", dark: { background: "#000000" })
+      settings = %(  app.permissions camera: "To scan receipts", location: "To find shops"\n  app.icon "public/icon.png", background: "#102030"\n  app.version = "2.3.4"\n  app.mobile orientation: :portrait, status_bar: :light, build: 56\n  app.splash background: "#0b1020", dark: { background: "#000000" })
       configure(dir, settings)
       result = builder(dir, "android-arm64").build
       assert_equal "build/android-arm64/Blue Whale.apk", result[:app].delete_prefix("#{File.realpath(dir)}/")
       apk = File.binread(result[:app])
       files, = apk_files(apk)
       densities = %w[mdpi hdpi xhdpi xxhdpi xxxhdpi]
-      assert_equal (%w[AndroidManifest.xml assets/icon.png assets/werb.conf lib/arm64-v8a/libwerb.so res/drawable-xxhdpi/splash_image.png
+      assert_equal (%w[AndroidManifest.xml assets/icon.png assets/werb.conf classes.dex lib/arm64-v8a/libwerb.so res/drawable-xxhdpi/splash_image.png
                        res/mipmap-anydpi-v26/icon.xml resources.arsc] + densities.flat_map { %W[res/mipmap-#{_1}/icon.png res/mipmap-#{_1}/icon_foreground.png] }).sort, files.keys.sort
       # The launcher icon in every density (48 dp), and the layer of the adaptive icon (108 dp) with the artwork inside its safe middle.
       densities.zip([48, 72, 96, 144, 192], [108, 162, 216, 324, 432]).each do |density, legacy, layer|
@@ -656,10 +659,12 @@ class WerbTest < Minitest::Test
       assert_equal 0, files["resources.arsc"][1] % 4
       manifest = files["AndroidManifest.xml"][0]
       assert_equal [0x0003, 8, manifest.bytesize], manifest.unpack("vvV")
-      %w[com.example.bluewhale android.app.NativeActivity android.app.lib_name sp_Shell_s_created android.permission.INTERNET].each do |text|
+      assert_equal Werb::Dex.write, files["classes.dex"][0]
+      %w[com.example.bluewhale werb.Screen android.app.lib_name sp_Shell_s_created android.permission.INTERNET android.permission.CAMERA android.permission.ACCESS_FINE_LOCATION].each do |text|
         assert_includes manifest, text.encode("UTF-16LE").b, "the manifest does not name #{text}"
       end
       refute_includes manifest, "usesCleartextTraffic".encode("UTF-16LE").b, "https needs no exception"
+      refute_includes manifest, "RECORD_AUDIO".encode("UTF-16LE").b, "the microphone was not asked for"
       assert_includes manifest, "debuggable".encode("UTF-16LE").b, "a development build can be debugged"
       assert_includes manifest, "2.3.4".encode("UTF-16LE").b
       assert_includes manifest, [8, 0, 0x10, 56].pack("vCCV"), "versionCode is the build number"

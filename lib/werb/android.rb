@@ -6,6 +6,7 @@ require "zlib"
 require "digest"
 require_relative "archive"
 require_relative "art"
+require_relative "dex"
 
 module Werb
   # Assembles the Android app, an .apk, in plain Ruby: no Android SDK, no
@@ -19,6 +20,10 @@ module Werb
     ABI = { "android-arm64" => "arm64-v8a", "android-x86_64" => "x86_64" }.freeze
     MINIMUM_SDK = 24 # Android 7
     TARGET_SDK = 35  # Android 15
+    ACTIVITY = "werb.Screen"
+    # What app.permissions asks of Android, for the page to be allowed to ask the user.
+    PERMISSIONS = { "camera" => %w[android.permission.CAMERA], "microphone" => %w[android.permission.RECORD_AUDIO android.permission.MODIFY_AUDIO_SETTINGS],
+                    "location" => %w[android.permission.ACCESS_FINE_LOCATION android.permission.ACCESS_COARSE_LOCATION] }.freeze
     ENTRY = "sp_Shell_s_created" # Shell.created in shell/mobile_android.rb, as Spinel names it
 
     # Android's numbers for the manifest attributes used (android.R.attr).
@@ -333,6 +338,8 @@ module Werb
       entries << ["assets/splash.png", Image.read(File.binread(image)).then { _1.width > 512 ? _1.resize(512, 512 * _1.height / _1.width) : _1 }.to_png, nil] if image
       entries << ["assets/werb.conf", Werb.conf(settings).b, nil]
       entries << ["assets/splash.html", File.binread(html), nil] if html
+      # Declarations only, written by lib/werb/dex.rb: their methods are Ruby, in libwerb.so.
+      entries << ["classes.dex", Dex.write, nil]
       entries << ["lib/#{ABI.fetch(@platform)}/libwerb.so", File.binread(Werb.shell(@platform)), 16_384]
     end
 
@@ -405,7 +412,7 @@ module Werb
     end
 
     def manifest(package, resources)
-      application = { "label" => @config.name, "hasCode" => false, "extractNativeLibs" => false,
+      application = { "label" => @config.name, "extractNativeLibs" => false,
                       "theme" => Reference.new(Android.resource_id(resources, "style", "App")) }
       if resources["mipmap"]
         application["icon"] = application["roundIcon"] = Reference.new(Android.resource_id(resources, "mipmap", "icon"))
@@ -413,11 +420,13 @@ module Werb
       # Android refuses plain http unless the app says it means it.
       application["usesCleartextTraffic"] = true if url.start_with?("http://")
       application["debuggable"] = true unless release?
-      activity = { "name" => "android.app.NativeActivity", "exported" => true, "configChanges" => CONFIG_CHANGES }
+      # werb.Screen is Android's NativeActivity, declared again (lib/werb/dex.rb)
+      # so that Ruby is told of chosen files and answered permissions.
+      activity = { "name" => ACTIVITY, "exported" => true, "configChanges" => CONFIG_CHANGES }
       activity["screenOrientation"] = ORIENTATIONS[mobile["orientation"]] if ORIENTATIONS[mobile["orientation"]]
       ["manifest", { "versionCode" => version_code, "versionName" => @config.version, "package" => package }, [
         ["uses-sdk", { "minSdkVersion" => MINIMUM_SDK, "targetSdkVersion" => TARGET_SDK }, []],
-        ["uses-permission", { "name" => "android.permission.INTERNET" }, []],
+        *(%w[android.permission.INTERNET] + PERMISSIONS.values_at(*@config.permissions.keys).flatten.compact).map { ["uses-permission", { "name" => _1 }, []] },
         ["application", application, [
           ["activity", activity, [
             # The library Android loads for the activity, and the Ruby method it calls in it.
@@ -473,13 +482,13 @@ module Werb
       raise Error, "The app could not be installed: #{output.strip.lines.last}" unless output.include?("Success")
 
       run("shell", "setprop", "debug.werb", ENV["WERB_DEBUG"] ? "1" : "0", serial: serial)
-      run("shell", "am", "start", "-S", "-n", "#{package}/android.app.NativeActivity", serial: serial)
+      run("shell", "am", "start", "-S", "-n", "#{package}/#{Android::ACTIVITY}", serial: serial)
     end
 
     # Stays until the app's screen is closed (Back on its first page), or Ctrl-C.
     def wait(serial, package)
       sleep 2
-      sleep 1 while run("shell", "dumpsys", "activity", "activities", serial: serial).include?("#{package}/android.app.NativeActivity")
+      sleep 1 while run("shell", "dumpsys", "activity", "activities", serial: serial).include?("#{package}/#{Android::ACTIVITY}")
     rescue Interrupt
       nil
     ensure

@@ -27,6 +27,14 @@ if RUBY_PLATFORM.include?("linux")
   end
 end
 
+# What is shown when the app's address cannot be reached, with a way to try again.
+def unreachable_page(reason)
+  "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\">" \
+    "<body style=\"font:16px system-ui,sans-serif;margin:48px 28px;text-align:center\">" \
+    "<h3>#{escape($app_name)} could not be reached</h3><p style=\"opacity:.7\">#{escape(reason)}</p>" \
+    "<p><a href=\"#{escape($app_url)}\" style=\"display:inline-block;padding:10px 22px;border-radius:10px;background:#007aff;color:#fff;text-decoration:none\">Try again</a></p>"
+end
+
 def start_app
   resources = Desktop.resources
   identity = Identity.new(resources, File.join(resources, "werb.conf"), "App")

@@ -14,6 +14,8 @@ module Werb
   # simctl (the Simulator).
   class IOS
     MINIMUM = "15.0"
+    USAGE = { "camera" => "NSCameraUsageDescription", "microphone" => "NSMicrophoneUsageDescription",
+              "location" => "NSLocationWhenInUseUsageDescription", "photos" => "NSPhotoLibraryAddUsageDescription" }.freeze
     ORIENTATIONS = {
       "portrait" => %w[UIInterfaceOrientationPortrait],
       "landscape" => %w[UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight],
@@ -152,6 +154,8 @@ module Werb
         "ITSAppUsesNonExemptEncryption" => false
       }
       info["NSHumanReadableCopyright"] = @config.copyright if @config.copyright
+      # The reasons iOS shows when the page asks for the camera and the like (app.permissions).
+      USAGE.each { |name, key| info[key] = @config.permissions[name].to_s if @config.permissions[name] }
       # iOS refuses plain http unless the app says it means it.
       # A development build may also reach a server on this computer; a release may not.
       if url.start_with?("http://")

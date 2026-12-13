@@ -14,6 +14,13 @@
 # not plain Ruby calling named functions (docs/mobile.md says what else
 # could stand there).
 #
+# Some things Android hands only to a subclass of its own Java classes: the
+# file chosen for an upload, a page asking for the camera, a download, a
+# link to another app, a page that failed. The .apk therefore carries four
+# class DECLARATIONS (lib/werb/dex.rb writes them, byte by byte, in Ruby;
+# there is no Java source) whose methods are all "native": implemented here,
+# in Ruby, and handed to Android with JNI's RegisterNatives (see `register`).
+#
 # The rest of the shell uses only the methods of `Desktop` at the bottom, the
 # same ones the desktop systems define.
 
@@ -36,9 +43,6 @@ module Droid
   ffi_func :write, [:int, :ptr, :size_t], :long
   ffi_func :read, [:int, :ptr, :size_t], :long
   ffi_func :close, [:int], :int
-  ffi_func :timerfd_create, [:int, :int], :int
-  ffi_func :timerfd_settime, [:int, :int, :ptr, :ptr], :int
-  ffi_struct :Timer, [[:every_seconds, :long], [:every_nanoseconds, :long], [:first_seconds, :long], [:first_nanoseconds, :long]]
 
   # What Android's own native library offers by name: files packed in the
   # app, the main thread's event loop, and the keys and touches sent to it.
@@ -47,7 +51,6 @@ module Droid
   ffi_func :AAsset_getBuffer, [:ptr], :ptr
   ffi_func :AAsset_close, [:ptr], :void
   ffi_func :ALooper_forThread, [], :ptr
-  ffi_func :ALooper_removeFd, [:ptr, :int], :int
   ffi_func :AInputQueue_detachLooper, [:ptr], :void
   ffi_func :AInputQueue_getEvent, [:ptr, :ptr], :int
   ffi_func :AInputQueue_preDispatchEvent, [:ptr, :ptr], :int
@@ -60,11 +63,29 @@ module Droid
   extend FFI::Library
   ffi_callback :loop_event, [:int, :int, :ptr], :int
   ffi_callback :activity_event, [:ptr, :ptr], :void
-  attach_function :watch_fd, :ALooper_addFd, [:pointer, :int, :int, :int, :loop_event, :pointer], :int
   attach_function :watch_input, :AInputQueue_attachLooper, [:pointer, :pointer, :int, :loop_event, :pointer], :void
   # tsearch files a value in an empty tree and answers where it put it: the
   # address of a Ruby callback, for writing into Android's table of callbacks.
   attach_function :callback_address, :tsearch, [:activity_event, :pointer, :pointer], :pointer
+
+  # Ruby methods that stand behind the native methods of the declared Java
+  # classes: (JNI, the Java object, the method's arguments...).
+  ffi_callback :java_question2, [:ptr, :ptr, :ptr, :ptr], :bool
+  ffi_callback :java_event1, [:ptr, :ptr, :ptr], :void
+  ffi_callback :java_event2, [:ptr, :ptr, :ptr, :ptr], :void
+  ffi_callback :java_event3, [:ptr, :ptr, :ptr, :ptr, :ptr], :void
+  ffi_callback :java_question3, [:ptr, :ptr, :ptr, :ptr, :ptr], :bool
+  ffi_callback :java_result, [:ptr, :ptr, :int, :int, :ptr], :void
+  ffi_callback :java_answer, [:ptr, :ptr, :int, :ptr, :ptr], :void
+  ffi_callback :java_download, [:ptr, :ptr, :ptr, :ptr, :ptr, :ptr, :long], :void
+  attach_function :question2_address, :tsearch, [:java_question2, :pointer, :pointer], :pointer
+  attach_function :event2_address, :tsearch, [:java_event2, :pointer, :pointer], :pointer
+  attach_function :event1_address, :tsearch, [:java_event1, :pointer, :pointer], :pointer
+  attach_function :event3_address, :tsearch, [:java_event3, :pointer, :pointer], :pointer
+  attach_function :question3_address, :tsearch, [:java_question3, :pointer, :pointer], :pointer
+  attach_function :result_address, :tsearch, [:java_result, :pointer, :pointer], :pointer
+  attach_function :answer_address, :tsearch, [:java_answer, :pointer, :pointer], :pointer
+  attach_function :download_address, :tsearch, [:java_download, :pointer, :pointer], :pointer
 
   ffi_read_ptr :pointer_at, 0
   ffi_read_i32 :number_at, 0
@@ -76,6 +97,7 @@ module Droid
   ffi_read_ptr :activity_data_path, 32
   ffi_read_i32 :activity_sdk, 48
   ffi_read_ptr :activity_assets, 64
+  ffi_write_ptr :on_pause, 24
   ffi_write_ptr :on_destroy, 40
   ffi_write_ptr :on_input_created, 88
   ffi_write_ptr :on_input_destroyed, 96
@@ -97,6 +119,14 @@ module Droid
   ffi_read_ptr :jni_string_chars, 1352      # 169 GetStringUTFChars
   ffi_read_ptr :jni_release_chars, 1360     # 170 ReleaseStringUTFChars
   ffi_read_ptr :jni_exception_check, 1824   # 228
+  ffi_read_ptr :jni_call_long, 432          # 54 CallLongMethodA
+  ffi_read_ptr :jni_static_method, 904      # 113 GetStaticMethodID
+  ffi_read_ptr :jni_call_static_object, 928 # 116 CallStaticObjectMethodA
+  ffi_read_ptr :jni_array_length, 1368      # 171
+  ffi_read_ptr :jni_new_object_array, 1376  # 172
+  ffi_read_ptr :jni_array_element, 1384     # 173 GetObjectArrayElement
+  ffi_read_ptr :jni_set_array_element, 1392 # 174 SetObjectArrayElement
+  ffi_read_ptr :jni_register_natives, 1720  # 215
 
   # One call through CALLER: the function, five arguments, the answer.
   ffi_write_ptr :set_function, 0
@@ -104,6 +134,9 @@ module Droid
   ffi_write_ptr :set_second, 16
   ffi_write_ptr :set_third, 24
   ffi_write_ptr :set_fourth, 32
+  ffi_write_u64 :set_second_number, 16
+  ffi_write_u64 :set_third_number, 24
+  ffi_write_u64 :set_fourth_number, 32
   ffi_read_ptr :answer, 56
   ffi_read_i32 :answer_number, 56
 
@@ -150,11 +183,18 @@ $webview = nil
 $splash_view = nil
 $launch_view = nil
 $frame = nil
-$loading = false
 $input = nil
 $event = nil
-$timer = -1
-$ticks = 0
+$native = nil
+$registered = false
+$screen_class = nil
+$pages_class = nil
+$asks_class = nil
+$downloads_class = nil
+$file_reply = nil
+$web_request = nil
+$position_reply = nil
+$position_origin = ""
 $splash_html = ""
 $background = ""
 $status_bar = ""
@@ -178,6 +218,20 @@ def call(function, first, second, third, fourth)
   $record
 end
 
+# The same, with a whole number as the argument in place 2, 3 or 4.
+def call_with(function, first, second, third, fourth, place, number)
+  Droid.set_function($record, function)
+  Droid.set_first($record, first)
+  Droid.set_second($record, second)
+  Droid.set_third($record, third)
+  Droid.set_fourth($record, fourth)
+  Droid.set_second_number($record, number) if place == 2
+  Droid.set_third_number($record, number) if place == 3
+  Droid.set_fourth_number($record, number) if place == 4
+  Droid.bsearch($record, $record, 1, 8, $caller)
+  $record
+end
+
 def prepare_caller
   size = CALLER.size * 4
   page = Droid.mmap(nil, 4096, 3, 0x22, -1, 0) # readable and writable, private, not a file
@@ -186,17 +240,20 @@ def prepare_caller
   $caller = page
   $record = Droid.calloc(1, 96)
   $arguments = Droid.calloc(1, 64)
+  $native = Droid.calloc(1, 24)
 end
 
 # ── Java, through JNI ──
 
 # Reports and forgets a Java exception, so that the next call can go on.
+# Answers whether there was one.
 def java_checked
-  if (Droid.answer_number(call(Droid.jni_exception_check($jni), $env, nil, nil, nil)) & 0xff) != 0
-    call(Droid.jni_exception_describe($jni), $env, nil, nil, nil)
-    call(Droid.jni_exception_clear($jni), $env, nil, nil, nil)
-    log("a Java call failed (see the lines above)")
-  end
+  return false if (Droid.answer_number(call(Droid.jni_exception_check($jni), $env, nil, nil, nil)) & 0xff) == 0
+
+  call(Droid.jni_exception_describe($jni), $env, nil, nil, nil)
+  call(Droid.jni_exception_clear($jni), $env, nil, nil, nil)
+  log("a Java call failed (see the lines above)")
+  true
 end
 
 def java_text(text)
@@ -278,6 +335,59 @@ def java_yes?(object, name, signature)
   (answer & 0xff) != 0
 end
 
+def java_long(object, name, signature)
+  call(Droid.jni_call_long($jni), $env, object, method_of(object, name, signature), $arguments)
+  java_checked
+end
+
+# Class.method(arguments) of one of Android's classes, answering an object.
+def java_static(class_name, name, signature)
+  of_class = java_class(class_name)
+  kept_name = Droid.strdup(name)
+  kept_signature = Droid.strdup(signature)
+  found = Droid.answer(call(Droid.jni_static_method($jni), $env, of_class, kept_name, kept_signature))
+  Droid.free(kept_name)
+  Droid.free(kept_signature)
+  answer = Droid.answer(call(Droid.jni_call_static_object($jni), $env, of_class, found, $arguments))
+  java_checked
+  answer
+end
+
+def java_string(object) = object == nil ? "" : ruby_text(java_object(object, "toString", "()Ljava/lang/String;"))
+
+# One of the classes declared for this app (lib/werb/dex.rb), by its Java name.
+def app_class(name)
+  loader = java_object(java_object($activity_object, "getClass", "()Ljava/lang/Class;"), "getClassLoader", "()Ljava/lang/ClassLoader;")
+  object0(java_text(name))
+  keep(java_object(loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;"))
+end
+
+# A new object of such a class.
+def app_object(of_class)
+  made = Droid.answer(call(Droid.jni_new_object($jni), $env, of_class, java_method(of_class, "<init>", "()V"), $arguments))
+  java_checked
+  made
+end
+
+# Tells Android that the native method `name` of a declared class is the
+# Ruby method at `address`.
+def register(of_class, name, signature, address)
+  Droid.set_object0($native, Droid.strdup(name))
+  Droid.set_object1($native, Droid.strdup(signature))
+  Droid.set_object2($native, address)
+  call_with(Droid.jni_register_natives($jni), $env, of_class, $native, nil, 4, 1)
+  java_checked
+end
+
+# A short message at the bottom of the screen.
+def toast(text)
+  object0($activity_object)
+  object1(java_text(text))
+  Droid.set_number2($arguments, 1)
+  made = java_static("android/widget/Toast", "makeText", "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;")
+  java_void(made, "show", "()V") if made != nil
+end
+
 # Keeps a Java object beyond the call it was made in.
 def keep(object) = Droid.answer(call(Droid.jni_new_global_ref($jni), $env, object, nil, nil))
 
@@ -330,27 +440,217 @@ def remove_splash
   $launch_view = nil
 end
 
-# Every 20 ms until the app's first page is up: has it finished loading?
-# Without Java of our own there is nothing for the web view to call back, so
-# the shell asks. "Finished" is the progress reaching 100 after having been
-# seen below it (before a page is asked for, it reads 100 too).
-def page_tick(fd, events, data)
-  Droid.read(fd, $event, 8)
-  $ticks += 1
-  progress = $requested ? java_number($webview, "getProgress", "()I") : 0
-  $loading = true if $requested && progress < 100
-  if $loading && progress >= 100
-    remove_splash
-    page_loaded(ruby_text(java_object($webview, "getUrl", "()Ljava/lang/String;")))
-    $first_page = true
-  end
-  return 1 unless $first_page || $ticks > 3000
+# ── what Android tells the declared classes: werb.Pages ──
 
-  remove_splash
-  Droid.close(fd)
-  $timer = -1
-  0 # done: stop calling
+def web_address?(url)
+  url.start_with?("http://") || url.start_with?("https://") || url.start_with?("about:") || url.start_with?("data:") ||
+    url.start_with?("blob:") || url.start_with?("file:") || url.start_with?("javascript:")
 end
+
+# "https://app.example.com/a/b" → "https://app.example.com"
+def origin_of(url) = (url.split("/")[0, 3] || []).join("/")
+
+# A page may ask for the camera, microphone or position only when it is the app's own.
+def own_page?(origin) = origin_of(origin) == origin_of($app_url)
+
+# A link was followed. Web addresses stay in the web view; anything else
+# (mailto:, tel:, a map, another app's own links) goes to the system.
+def link_followed(jni, pages, view, request)
+  url = java_string(java_object(request, "getUrl", "()Landroid/net/Uri;"))
+  return false if web_address?(url)
+
+  object0(java_text(url))
+  address = java_static("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;")
+  object0(java_text("android.intent.action.VIEW"))
+  object1(address)
+  intent = java_new("android/content/Intent", "(Ljava/lang/String;Landroid/net/Uri;)V")
+  object0(intent)
+  call(Droid.jni_call_void($jni), $env, $activity_object, method_of($activity_object, "startActivity", "(Landroid/content/Intent;)V"), $arguments)
+  toast("Nothing on this phone opens that link.") if java_checked
+  true
+end
+
+def page_finished(jni, pages, view, address)
+  url = ruby_text(address)
+  remove_splash
+  page_loaded(url)
+end
+
+# No network, or the server is away: say so, with a way to try again.
+def page_failed(jni, pages, view, request, error)
+  return unless java_yes?(request, "isForMainFrame", "()Z")
+
+  reason = java_string(java_object(error, "getDescription", "()Ljava/lang/CharSequence;"))
+  note "page failed: #{reason}"
+  remove_splash
+  Desktop.load_html(unreachable_page(reason))
+end
+
+# The process that draws pages has ended (Android updated the web view, or
+# was short of memory). Without an answer the whole app would be closed;
+# instead the screen is made again.
+def renderer_gone(jni, pages, view, detail)
+  log("the web view's process ended: starting the screen again")
+  java_void($activity_object, "recreate", "()V")
+  true
+end
+
+# ── werb.Asks ──
+
+# <input type=file>: Android's own chooser, whose answer comes to file_chosen.
+def file_asked(jni, asks, view, reply, params)
+  if $file_reply != nil
+    object0(nil)
+    java_void($file_reply, "onReceiveValue", "(Ljava/lang/Object;)V")
+  end
+  $file_reply = keep(reply)
+  object0(java_object(params, "createIntent", "()Landroid/content/Intent;"))
+  number1(4711)
+  call(Droid.jni_call_void($jni), $env, $activity_object, method_of($activity_object, "startActivityForResult", "(Landroid/content/Intent;I)V"), $arguments)
+  if java_checked
+    object0(nil)
+    java_void($file_reply, "onReceiveValue", "(Ljava/lang/Object;)V")
+    $file_reply = nil
+  end
+  true
+end
+
+def file_chosen(jni, screen, request, result, data)
+  return if request != 4711 || $file_reply == nil
+
+  number0(result)
+  object1(data)
+  object0(java_static("android/webkit/WebChromeClient$FileChooserParams", "parseResult", "(ILandroid/content/Intent;)[Landroid/net/Uri;"))
+  java_void($file_reply, "onReceiveValue", "(Ljava/lang/Object;)V")
+  $file_reply = nil
+end
+
+def granted?(permission)
+  object0(java_text(permission))
+  java_number($activity_object, "checkSelfPermission", "(Ljava/lang/String;)I") == 0
+end
+
+# Asks the user for one or two Android permissions; the answer comes to permissions_answered.
+def ask_user(first, second)
+  count = second.empty? ? 1 : 2
+  list = Droid.answer(call_with(Droid.jni_new_object_array($jni), $env, nil, java_class("java/lang/String"), nil, 2, count))
+  call_with(Droid.jni_set_array_element($jni), $env, list, nil, java_text(first), 3, 0)
+  call_with(Droid.jni_set_array_element($jni), $env, list, nil, java_text(second), 3, 1) if count == 2
+  object0(list)
+  number1(4712)
+  java_void($activity_object, "requestPermissions", "([Ljava/lang/String;I)V")
+end
+
+# What a page's request for the camera or microphone needs from Android: "" when nothing is.
+def needed_for(request, kind, permission)
+  wanted = java_object(request, "getResources", "()[Ljava/lang/String;")
+  count = Droid.answer_number(call(Droid.jni_array_length($jni), $env, wanted, nil, nil))
+  found = ""
+  index = 0
+  while index < count
+    found = permission if ruby_text(Droid.answer(call_with(Droid.jni_array_element($jni), $env, wanted, nil, nil, 3, index))) == kind
+    index += 1
+  end
+  found
+end
+
+def answer_web_request(request)
+  camera = needed_for(request, "android.webkit.resource.VIDEO_CAPTURE", "android.permission.CAMERA")
+  microphone = needed_for(request, "android.webkit.resource.AUDIO_CAPTURE", "android.permission.RECORD_AUDIO")
+  if (camera.empty? && microphone.empty?) || (!camera.empty? && !granted?(camera)) || (!microphone.empty? && !granted?(microphone))
+    java_void(request, "deny", "()V")
+  else
+    object0(java_object(request, "getResources", "()[Ljava/lang/String;"))
+    java_void(request, "grant", "([Ljava/lang/String;)V")
+  end
+end
+
+# The page asks for the camera or the microphone (getUserMedia).
+def web_asked(jni, asks, request)
+  return java_void(request, "deny", "()V") unless own_page?(java_string(java_object(request, "getOrigin", "()Landroid/net/Uri;")))
+
+  camera = needed_for(request, "android.webkit.resource.VIDEO_CAPTURE", "android.permission.CAMERA")
+  microphone = needed_for(request, "android.webkit.resource.AUDIO_CAPTURE", "android.permission.RECORD_AUDIO")
+  camera = "" if !camera.empty? && granted?(camera)
+  microphone = "" if !microphone.empty? && granted?(microphone)
+  return answer_web_request(request) if camera.empty? && microphone.empty?
+
+  $web_request = keep(request)
+  camera.empty? ? ask_user(microphone, "") : ask_user(camera, microphone)
+end
+
+def answer_position(reply, allowed)
+  object0(java_text($position_origin))
+  number1(allowed ? 1 : 0)
+  Droid.set_number2($arguments, 0) # not remembered: asked again next time
+  java_void(reply, "invoke", "(Ljava/lang/String;ZZ)V")
+end
+
+def position_granted? = granted?("android.permission.ACCESS_FINE_LOCATION") || granted?("android.permission.ACCESS_COARSE_LOCATION")
+
+# The page asks where the phone is (navigator.geolocation).
+def position_asked(jni, asks, origin, reply)
+  $position_origin = ruby_text(origin)
+  return answer_position(reply, false) unless own_page?($position_origin)
+  return answer_position(reply, true) if position_granted?
+
+  $position_reply = keep(reply)
+  ask_user("android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION")
+end
+
+# The user has answered Android's question; pass the answer on to the page.
+def permissions_answered(jni, screen, request, permissions, results)
+  if $web_request != nil
+    answer_web_request($web_request)
+    $web_request = nil
+  end
+  if $position_reply != nil
+    answer_position($position_reply, position_granted?)
+    $position_reply = nil
+  end
+end
+
+# ── werb.Downloads ──
+
+# A link is a file to keep: Android's download manager fetches it into the
+# Downloads folder, signed in as the page is (its cookies go along).
+def download_asked(jni, downloads, address, agent, disposition, kind, length)
+  url = ruby_text(address)
+  return toast("This kind of link cannot be downloaded.") unless url.start_with?("http")
+
+  object0(address)
+  object0(java_static("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;"))
+  request = java_new("android/app/DownloadManager$Request", "(Landroid/net/Uri;)V")
+  header = "(Ljava/lang/String;Ljava/lang/String;)Landroid/app/DownloadManager$Request;"
+  object0(address)
+  cookies = java_object(java_static("android/webkit/CookieManager", "getInstance", "()Landroid/webkit/CookieManager;"), "getCookie", "(Ljava/lang/String;)Ljava/lang/String;")
+  if cookies != nil
+    object0(java_text("Cookie"))
+    object1(cookies)
+    java_object(request, "addRequestHeader", header)
+  end
+  if agent != nil
+    object0(java_text("User-Agent"))
+    object1(agent)
+    java_object(request, "addRequestHeader", header)
+  end
+  object0(address)
+  object1(disposition)
+  object2(kind)
+  name = java_static("android/webkit/URLUtil", "guessFileName", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;")
+  object0(java_text("Download"))
+  object1(name)
+  java_object(request, "setDestinationInExternalPublicDir", header)
+  number0(1) # shown while it runs and when it is done
+  java_object(request, "setNotificationVisibility", "(I)Landroid/app/DownloadManager$Request;")
+  object0(java_text("download"))
+  manager = java_object($activity_object, "getSystemService", "(Ljava/lang/String;)Ljava/lang/Object;")
+  object0(request)
+  failed = java_long(manager, "enqueue", "(Landroid/app/DownloadManager$Request;)J")
+  toast(failed ? "The download could not be started." : "Downloading #{ruby_text(name)}")
+end
+
+# ── events of the screen ──
 
 # Keys and touches arrive here first. All are passed on to the web view but
 # one: Back goes back a page while there is one to go back to.
@@ -379,16 +679,44 @@ def input_destroyed(activity, queue)
   $input = nil
 end
 
+# The app goes to the background: write the cookies down, so that a login
+# is still there the next time, however the app ends.
+def activity_paused(activity, unused)
+  java_void(java_static("android/webkit/CookieManager", "getInstance", "()Landroid/webkit/CookieManager;"), "flush", "()V")
+end
+
 def activity_destroyed(activity, unused)
-  if $timer >= 0
-    Droid.ALooper_removeFd(Droid.ALooper_forThread, $timer)
-    Droid.close($timer)
-    $timer = -1
-  end
   java_void($splash_view, "destroy", "()V") if $splash_view != nil
   $splash_view = nil
   java_void($webview, "destroy", "()V") if $webview != nil
   $webview = nil
+  $file_reply = nil
+  $web_request = nil
+  $position_reply = nil
+end
+
+# Hands the native methods of the declared classes (lib/werb/dex.rb) to
+# Android, each with the Ruby method that is its body. Once for the program.
+def register_natives
+  return if $registered
+
+  $registered = true
+  $screen_class = app_class("werb.Screen")
+  $pages_class = app_class("werb.Pages")
+  $asks_class = app_class("werb.Asks")
+  $downloads_class = app_class("werb.Downloads")
+  view = "Landroid/webkit/WebView;"
+  request = "Landroid/webkit/WebResourceRequest;"
+  register($screen_class, "onActivityResult", "(IILandroid/content/Intent;)V", Droid.pointer_at(Droid.result_address(method(:file_chosen), Droid.calloc(1, 8), nil)))
+  register($screen_class, "onRequestPermissionsResult", "(I[Ljava/lang/String;[I)V", Droid.pointer_at(Droid.answer_address(method(:permissions_answered), Droid.calloc(1, 8), nil)))
+  register($pages_class, "shouldOverrideUrlLoading", "(#{view}#{request})Z", Droid.pointer_at(Droid.question2_address(method(:link_followed), Droid.calloc(1, 8), nil)))
+  register($pages_class, "onPageFinished", "(#{view}Ljava/lang/String;)V", Droid.pointer_at(Droid.event2_address(method(:page_finished), Droid.calloc(1, 8), nil)))
+  register($pages_class, "onReceivedError", "(#{view}#{request}Landroid/webkit/WebResourceError;)V", Droid.pointer_at(Droid.event3_address(method(:page_failed), Droid.calloc(1, 8), nil)))
+  register($pages_class, "onRenderProcessGone", "(#{view}Landroid/webkit/RenderProcessGoneDetail;)Z", Droid.pointer_at(Droid.question2_address(method(:renderer_gone), Droid.calloc(1, 8), nil)))
+  register($asks_class, "onShowFileChooser", "(#{view}Landroid/webkit/ValueCallback;Landroid/webkit/WebChromeClient$FileChooserParams;)Z", Droid.pointer_at(Droid.question3_address(method(:file_asked), Droid.calloc(1, 8), nil)))
+  register($asks_class, "onPermissionRequest", "(Landroid/webkit/PermissionRequest;)V", Droid.pointer_at(Droid.event1_address(method(:web_asked), Droid.calloc(1, 8), nil)))
+  register($asks_class, "onGeolocationPermissionsShowPrompt", "(Ljava/lang/String;Landroid/webkit/GeolocationPermissions$Callback;)V", Droid.pointer_at(Droid.event2_address(method(:position_asked), Droid.calloc(1, 8), nil)))
+  register($downloads_class, "onDownloadStart", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;J)V", Droid.pointer_at(Droid.download_address(method(:download_asked), Droid.calloc(1, 8), nil)))
 end
 
 module Desktop
@@ -421,16 +749,27 @@ module Desktop
     java_void(window, "takeSurface", "(Landroid/view/SurfaceHolder$Callback2;)V")
 
     object0($activity_object)
-    $webview = keep(java_new("android/webkit/WebView", "(Landroid/content/Context;)V"))
+    made = java_new("android/webkit/WebView", "(Landroid/content/Context;)V")
+    if made == nil
+      # Android's web view is a separate package that can be missing for a
+      # moment while it is being updated.
+      toast("Android System WebView is not available right now. Please try again in a moment.")
+      java_void($activity_object, "finish", "()V")
+      return
+    end
+    $webview = keep(made)
     settings = java_object($webview, "getSettings", "()Landroid/webkit/WebSettings;")
     number0(1)
     java_void(settings, "setJavaScriptEnabled", "(Z)V")
     java_void(settings, "setDomStorageEnabled", "(Z)V")
-    # Android's own clients: links stay in the web view, and alert() and confirm() show.
-    object0(java_new("android/webkit/WebViewClient", "()V"))
+    # The declared classes, whose methods are the Ruby ones above. (Android
+    # shows alert() and confirm() by itself once any WebChromeClient is set.)
+    object0(app_object($pages_class))
     java_void($webview, "setWebViewClient", "(Landroid/webkit/WebViewClient;)V")
-    object0(java_new("android/webkit/WebChromeClient", "()V"))
+    object0(app_object($asks_class))
     java_void($webview, "setWebChromeClient", "(Landroid/webkit/WebChromeClient;)V")
+    object0(app_object($downloads_class))
+    java_void($webview, "setDownloadListener", "(Landroid/webkit/DownloadListener;)V")
 
     # The page stays clear of the status and navigation bars: the frame
     # around the web view takes their space, in the background colour.
@@ -505,32 +844,25 @@ module Desktop
       java_void(controller, "setSystemBarsAppearance", "(II)V") if controller != nil
     end
 
-    watch_page
     note "window created"
   end
 
-  def self.watch_page
-    $ticks = 0
-    $loading = false
-    $timer = Droid.timerfd_create(1, 0)
-    every = Droid.Timer_new
-    Droid.Timer_set_every_nanoseconds(every, 20_000_000)
-    Droid.Timer_set_first_nanoseconds(every, 20_000_000)
-    Droid.timerfd_settime($timer, 0, every, nil)
-    Droid.watch_fd(Droid.ALooper_forThread, $timer, -2, 1, method(:page_tick), nil)
-  end
-
   def self.load_url(url)
+    return if $webview == nil
+
     object0(java_text(url))
     java_void($webview, "loadUrl", "(Ljava/lang/String;)V")
   end
 
+  # Shown under the app's own address, so that "Try again" and Back behave.
   def self.load_html(html)
-    object0(nil)
+    return if $webview == nil
+
+    object0(java_text($app_url))
     object1(java_text(html))
     object2(java_text("text/html"))
     object3(java_text("utf-8"))
-    object4(nil)
+    object4(java_text($app_url))
     java_void($webview, "loadDataWithBaseURL", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V")
   end
 
@@ -579,6 +911,9 @@ module Shell
     Droid.on_input_destroyed(callbacks, Droid.pointer_at(Droid.callback_address(method(:input_destroyed), root, nil)))
     root = Droid.calloc(1, 8)
     Droid.on_destroy(callbacks, Droid.pointer_at(Droid.callback_address(method(:activity_destroyed), root, nil)))
+    root = Droid.calloc(1, 8)
+    Droid.on_pause(callbacks, Droid.pointer_at(Droid.callback_address(method(:activity_paused), root, nil)))
+    register_natives
     start_app
     0
   end
