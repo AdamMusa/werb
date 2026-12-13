@@ -34,7 +34,10 @@ jobs:
           git clone https://github.com/matz/spinel.git vendor/spinel
           git -C vendor/spinel checkout "$SPINEL_REVISION"
           make -C vendor/spinel deps
-          make -C vendor/spinel -j4
+          # Spinel's extra packages (sqlite and the like) are not needed here and
+          # do not all build on older systems, so their failures are passed over.
+          make -C vendor/spinel -k -j4 || true
+          test -x vendor/spinel/spinel
       - run: bundle exec rake shell
       - name: Show a page (Linux)
         if: runner.os == 'Linux'
@@ -49,6 +52,7 @@ jobs:
 
   windows:
     runs-on: windows-latest
+    timeout-minutes: 45
     defaults:
       run:
         shell: msys2 {0}
@@ -67,7 +71,10 @@ jobs:
           git clone https://github.com/matz/spinel.git vendor/spinel
           git -C vendor/spinel checkout "$SPINEL_REVISION"
           make -C vendor/spinel deps
-          make -C vendor/spinel -j4
+          # Spinel's extra packages (sqlite and the like) are not needed here and
+          # do not all build on older systems, so their failures are passed over.
+          make -C vendor/spinel -k -j4 || true
+          test -x vendor/spinel/spinel
       - name: Build shell
         run: |
           mkdir -p build
