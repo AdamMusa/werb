@@ -117,6 +117,7 @@ module Werb
 
           # On phones (`werb dev ios`, `werb build android`, …; see docs/mobile.md).
           # app.mobile orientation: :portrait, status_bar: :light, background: "#0b1020"
+          # app.permissions camera: "To scan receipts", location: "To find shops near you"
           # app.ios identity: "Apple Distribution: Your Company (TEAMID)", profile: "ios/app.mobileprovision"
           # app.android keystore: "android/release.p12", password: ENV["ANDROID_KEYSTORE_PASSWORD"]
         end

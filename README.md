@@ -215,18 +215,23 @@ The harness is [benchmarks/harness.rb](benchmarks/harness.rb).
 
 ## On phones (experimental)
 
-The same app on iOS and Android, on the `mobile` branch: the same Ruby
+The same web app on iOS and Android, on the `mobile` branch: the same Ruby
 runtime compiled by Spinel, the system web view, nothing of your app inside.
 
 ```bash
 werb dev ios              # in the iOS Simulator, served from this folder
 werb build android        # an .apk, made with nothing installed but Ruby
+werb dist ios android     # the releases: an .ipa, and an .apk (--aab for Google Play)
 ```
 
-Both show a page in the iOS Simulator and in an Android emulator. Signing
-for real devices needs your Apple and Android keys, and one decision about
-Android is open. [docs/mobile.md](docs/mobile.md) has all of it: how it
-works, what was checked, what was not.
+werb makes the icons and the launch screen from one PNG, and the page can
+use file uploads, downloads, the camera, the position and links to other
+apps. Both releases are installed and run in the iOS Simulator and in an
+Android emulator on every push. Not yet tried: a real iPhone or Android
+phone, and the stores, which need your Apple and Android keys.
+[docs/mobile.md](docs/mobile.md) has all of it: settings, how it works, what
+was checked, what was not.
+
 ## Commands
 
 | Command | What it does |

@@ -424,6 +424,12 @@ def media_asked(delegate, command, webview, origin, frame, kind, handler)
   decide(handler, host == own ? 1 : 2)
 end
 
+# iOS has stopped the web view's own process (it does, to free memory, while
+# the app is in the background): the page is gone, so it is loaded again.
+def web_view_stopped(delegate, command, webview)
+  ObjC.msg(webview, selector("reload"))
+end
+
 # Pulled down from the top of the page (app.mobile pull_to_refresh: true): load it again.
 # (The spinner is put away when the page has finished: see page_finished.)
 def refresh_pulled(delegate, command, control)
@@ -490,6 +496,7 @@ module Desktop
     ObjC.add_event4(scene_class, selector("download:decideDestinationUsingResponse:suggestedFilename:completionHandler:"), method(:download_named), "v@:@@@@?")
     ObjC.add_event1(scene_class, selector("downloadDidFinish:"), method(:download_finished), "v@:@")
     ObjC.add_media(scene_class, selector("webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:"), method(:media_asked), "v@:@@@q@?")
+    ObjC.add_event1(scene_class, selector("webViewWebContentProcessDidTerminate:"), method(:web_view_stopped), "v@:@")
     ObjC.add_event1(scene_class, selector("refreshPulled:"), method(:refresh_pulled), "v@:@")
     conforms(scene_class, "WKDownloadDelegate")
     ObjC.add_event4(scene_class, selector("observeValueForKeyPath:ofObject:change:context:"), method(:page_color_changed), "v@:@@@^v")

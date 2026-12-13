@@ -1,24 +1,43 @@
 # werb on phones: iOS and Android
 
-The same idea as on the desktop: your app's address, name and icon, in the
-web view that is already on the device, with a small shell written in Ruby
-and compiled ahead of time by Spinel. Nothing of your app ships inside it.
+The same idea as on the desktop: your web app's address, name and icon, in
+the web view that is already on the device, with a small runtime written in
+Ruby and compiled ahead of time by Spinel. Nothing of your app ships inside
+it. werb on phones is for web apps only: there is no native UI toolkit, no
+plugin system and no bridge from JavaScript to native code.
 
 ```bash
 werb dev ios                # this app, served from this folder, in the iOS Simulator
 werb preview ios            # the address in werb.rb, in the iOS Simulator
-werb build ios              # the iPhone app, into build/ios-arm64/
-werb dist ios               # signed, as an .ipa in dist/   (needs your Apple signing)
+werb build ios              # a development build of the iPhone app, in build/ios-arm64/
+werb dist ios               # the release, as an .ipa in dist/
 
 werb dev android            # this app on the connected Android emulator or phone
 werb preview android
-werb build android          # an .apk in build/android-arm64/, signed with a debug key
-werb dist android           # signed with your key, into dist/   (needs your keystore)
+werb build android          # a development .apk in build/android-arm64/
+werb dist android           # the release .apk in dist/
+werb dist android --aab     # the release as a bundle for Google Play
+werb dist ios android       # both, as on the desktop
 ```
 
 `--device NAME` chooses the simulator, emulator or phone. `WERB_DEBUG=1`
-prints the shell's trace (window created, splash shown, first page shown):
+prints the runtime's trace (window created, splash shown, first page shown):
 in the terminal for iOS, in `adb logcat -s werb` for Android.
+`werb configure --check` lists what each phone package needs on this computer.
+
+## Development builds and releases
+
+| | `werb build`, `werb dev`, `werb preview` | `werb dist` |
+|---|---|---|
+| Signed with | Android: a debug key werb makes (`~/.werb/android-debug.pem`). iOS Simulator: ad hoc. iPhone: not signed | Android: your key (`app.android keystore:`). iOS: your identity and profile (`app.ios`) |
+| Can be debugged | yes (Android `debuggable`) | no |
+| Plain http to this computer | allowed, for `werb dev` | refused: `app.url` must be the deployed address; no cleartext unless `app.url` itself is http |
+| Version and build number | from werb.rb | from werb.rb (`app.version`, `app.mobile build:`) |
+| Where | `build/<system>/` | `dist/`, named `Name-1.2.3-android.apk`, `-android.aab`, `-ios.ipa`, `-ios-simulator.zip` |
+
+`werb dist ios` without `app.ios identity:` still makes an .ipa, named
+`-ios-unsigned.ipa`, and says so. `werb dist android` without a keystore
+stops with the line to add to werb.rb.
 
 ## Settings
 
@@ -28,113 +47,215 @@ what they mean on the desktop.
 
 ```ruby
 Werb.configure do |app|
-  # ...
+  app.name = "Blue Whale"
+  app.url = "https://app.example.com"
+  app.identifier = "com.example.bluewhale"
+  app.version = "1.4.2"
+
+  # The icon: one square PNG, 512 pixels or more (1024 for the App Store).
+  app.icon "art/icon.png", background: "#0b1020", monochrome: "art/shape.png"
+
+  # The launch screen and the splash that follows it.
+  app.splash background: "#ffffff", color: "#101114", text: "Starting",
+             image: "art/splash.png",                 # default: the icon
+             dark: { background: "#101114", color: "#ffffff" }
+
   app.mobile orientation: :portrait,   # :portrait, :landscape, :all (the default)
-             status_bar: :light,       # :light or :dark text, :hidden (iOS); left out: chosen for you
-             background: "#0b1020",    # behind the status bar and while launching
+             status_bar: :light,       # :light or :dark text, :hidden; left out: chosen to be readable
+             background: "#0b1020",    # behind the status bar, instead of the page's own colour
              edge_to_edge: false,      # true: the page draws under the bars itself (env(safe-area-inset-top))
+             pull_to_refresh: true,    # iOS: pulling the page down loads it again
              build: 42                 # build number beside the version, where a store wants one
 
-  app.icon ios: "art/ios.png", android: "art/android.png"   # your own PNG for one system
+  # What the page may ask the phone for, with the reason iOS shows the user.
+  app.permissions camera: "To scan receipts", microphone: "To record voice notes",
+                  location: "To find shops near you", photos: "To save pictures"
 
   app.ios identity: "Apple Distribution: Your Company (TEAMID)", profile: "ios/app.mobileprovision"
   app.android keystore: "android/release.p12", password: ENV["ANDROID_KEYSTORE_PASSWORD"]
 end
 ```
 
-Without `background:`, the splash's background is used while the app
-starts. On iOS the colour behind the status bar then follows the page's own
-background; on Android it stays (the web view does not say what the page's is).
+### Icons
+
+werb makes every icon file itself, from the one PNG, in Ruby
+(`lib/werb/image.rb` reads, resizes and writes PNG: area averaging with
+premultiplied alpha). No ImageMagick, no `sips`. An icon that is not square,
+is smaller than 512 pixels or is not a PNG is refused with a message naming
+the setting.
+
+- **Android:** `mipmap-mdpi` to `mipmap-xxxhdpi` (48 to 192 pixels) for
+  Android 7, and from Android 8 an adaptive icon: your picture as the
+  foreground, scaled to stay inside the safe zone whatever shape the launcher
+  cuts, over `background:` (white if you set none). `monochrome:` adds the
+  one-colour layer Android 13 uses for themed icons.
+- **iOS:** every size iPhone and iPad ask for, as loose PNG files named in
+  Info.plist (`CFBundleIcons`), without transparency. That is enough for the
+  Simulator (seen) and, by Apple's documentation, for an iPhone. **The App
+  Store wants more:** the 1024 pixel icon inside a compiled asset catalog
+  (`Assets.car`), which only Xcode's `actool` can write. When Xcode is on the
+  Mac, werb calls `actool` and the app has it; without Xcode the app has only
+  the loose files and App Store Connect will refuse the upload.
+
+### Launch screen and splash
+
+Two things follow each other and are made to look the same, so that nothing
+flashes: the picture the system shows before the app's code runs, and the
+splash the runtime shows until your first page is up.
+
+- **iOS:** Info.plist's `UILaunchScreen` names a picture werb writes
+  (`WerbLaunch`): the icon, rounded, centred. With the default colours the
+  system puts it on white, or on black in dark mode. With your own
+  `background:` the picture carries the colour. The runtime then shows the
+  same picture in the same place, under a see-through splash page (name and
+  progress bar), and removes both when the first page has loaded.
+- **Android:** a theme in the resource table werb writes: the window
+  background, and from Android 12 the system splash screen's colour and
+  picture (`windowSplashScreenBackground`, `windowSplashScreenAnimatedIcon`),
+  with a second colour for night mode. The runtime continues as on iOS.
+- `app.splash false`: the plain background, no picture, no in-app splash.
+- `dark:` sets the colours for dark mode. Without it the defaults are white
+  and near black.
+
+Seen frame by frame: `docs/screenshots/ios-launch-sequence.png`,
+`android-launch-sequence.png`, and both again in dark mode (`-dark.png`).
+On Android one frame of the system's own fade lies between the system splash
+and the app's; the colour does not change.
+
+## What a web app can do in it
+
+| | iOS | Android |
+|---|---|---|
+| `alert()`, `confirm()` | yes | yes |
+| `prompt()` | yes | yes (Android's own) |
+| Links, Back, swipe back | yes; a link asking for a new window opens in the same one | yes; Back goes back a page, then leaves the app |
+| `mailto:`, `tel:`, `sms:`, other apps' links | handed to the system | handed to the system |
+| `<input type=file>` | photo library, camera, Files | Android's file chooser |
+| Downloads | saved, then iOS's sheet (Save to Files, share) | Android's download manager, into Downloads, with a notice |
+| Camera, microphone | iOS asks, with your reason; your own pages are not asked twice | Android asks; granted to your own pages only |
+| Position | iOS asks, with your reason, then WebKit asks once more per site | Android asks, then granted to your own pages |
+| Cookies and storage between launches | kept | kept (written when the app is left) |
+| Rotation | no reload | no reload |
+| Address cannot be reached | a page saying so, with "Try again" | the same |
+| Pull to refresh | `pull_to_refresh: true` | not there (Android has no such view built in) |
+| Web view crashed or updated under the app | iOS reloads | the screen is made again |
+| No web view on the device | cannot happen | a notice, and the app closes |
+
+Out of scope, and not there: push notifications, deep links, anything in the
+background, in-app purchases.
 
 ## What a developer needs
 
 | To do this | You need |
 |---|---|
-| `werb build android`, `werb dist android` | Ruby. Nothing else: no Android SDK, no Gradle, no Java. Works on macOS, Linux and Windows. |
+| `werb build android`, `werb dist android` (.apk and .aab) | Ruby. Nothing else: no Android SDK, no Gradle, no Java. Works on macOS, Linux and Windows. |
 | `werb dev android`, `werb preview android` | `adb` (Android SDK platform-tools) and an emulator or a phone with USB debugging. |
-| `werb build ios`, `werb dist ios` | A Mac. `codesign` and `sips` are part of macOS. Xcode is optional for a test build; a build for the App Store needs it (its `actool` compiles the icon into the form the store asks for, and the launch colour). |
+| `werb build ios`, `werb dist ios` | A Mac (`codesign` and `ditto` are part of macOS). Xcode only for the App Store icon (above). |
 | `werb dev ios`, `werb preview ios` | A Mac with Apple Silicon, and Xcode (the Simulator is part of it). |
 | An iPhone, TestFlight, the App Store | Your Apple Developer membership: a signing identity in your keychain and a provisioning profile for `app.identifier`. Set `app.ios identity:` and `profile:`. |
-| Handing out an .apk | Your own key in a PKCS #12 keystore (`keytool -genkeypair -storetype PKCS12 -keystore release.p12 -alias release -keyalg RSA -keysize 2048 -validity 10000`). Set `app.android keystore:` and `password:`. Keep both out of the repository. |
+| Handing out an .apk, Google Play | Your own key in a PKCS #12 keystore (`keytool -genkeypair -storetype PKCS12 -keystore release.p12 -alias release -keyalg RSA -keysize 2048 -validity 10000`). Set `app.android keystore:` and `password:`. Keep both out of the repository. |
 
 Nobody using werb installs Spinel, a C compiler, the NDK, Swift, Kotlin or
-Java. The shells are in the gem, already compiled, as on the desktop:
+Java. The runtimes are in the gem, already compiled, as on the desktop:
 
     shells/ios-arm64/werb             iPhone and iPad
     shells/ios-simulator-arm64/werb   the Simulator on Apple Silicon
-    shells/android-arm64/werb         Android phones and emulators (arm64); it goes into the .apk as libwerb.so
+    shells/android-arm64/werb         Android phones, and emulators on Apple Silicon
+    shells/android-x86_64/werb        Android emulators on Intel and AMD computers
 
+An Android app carries both Android runtimes (`lib/arm64-v8a`, `lib/x86_64`).
 Name, address, icon, splash and the mobile settings are data: `werb build`
-writes them to `werb.conf` inside the app (`key=value` lines, as
-`desktop.conf` on the desktop) and the shell reads them when it starts.
-Nothing is compiled per app.
+writes them to `werb.conf` inside the app and the runtime reads them when it
+starts. Nothing is compiled per app.
 
 ## How it works
 
-`shell/mobile.rb` is the shell. It shares `identity.rb` (settings, splash
-page) and `desktop_core.rb` (splash, then the app) with the desktop shell.
+`shell/mobile.rb` is the runtime. It shares `identity.rb` (settings, splash
+page) and `desktop_core.rb` (splash, then the app) with the desktop one.
 
 ### iOS: `shell/mobile_ios.rb`
 
 Ruby talks to UIKit and WebKit through the Objective-C runtime, exactly as
 `desktop_macos.rb` does to AppKit: `objc_msgSend` declared once per shape of
 message. The classes iOS expects are made at run time out of Ruby methods
-(`objc_allocateClassPair`, `class_addMethod`):
+(`objc_allocateClassPair`, `class_addMethod`): `RubyAppDelegate`,
+`RubySceneDelegate` (named in Info.plist; also the web view's navigation, UI
+and download delegate) and `RubyViewController` (status bar). Where WebKit
+hands over a "block" to be answered, Ruby answers it through `NSInvocation`;
+where UIKit wants one, Ruby builds the small record a block is.
 
-- `RubyAppDelegate`, handed to `UIApplicationMain`;
-- `RubySceneDelegate`, named in Info.plist (`UISceneDelegateClassName`),
-  which receives the screen and puts a `WKWebView` on it; it is also the web
-  view's navigation and UI delegate;
-- `RubyViewController`, for the status bar's style.
-
-The web view is tied to the safe area by Auto Layout, so the page stays
-clear of the notch and the home indicator; the colour around it is
-`background:`, else the page's own (`underPageBackgroundColor`, observed).
-The splash is a second web view laid over the first until the app's first
-page has loaded: the app is requested at once and loads behind it, and the
-splash is never a page one can swipe back to (`app.splash false`: no splash). `alert()` and
-`confirm()` show a `UIAlertController`; its buttons need "blocks", which Ruby
-builds as the small records they are, naming a Ruby callback. A link that
-asks for a new window opens in the same one. If the address cannot be
-reached, a page says so, with "Try again".
-
-`lib/werb/ios.rb` assembles the `.app`: the shell, `werb.conf`, the icon and
-an Info.plist written in Ruby. No Xcode project exists at any point.
+`lib/werb/ios.rb` assembles the `.app` and the `.ipa`: the runtime,
+`werb.conf`, the icons, the launch picture and an Info.plist written in Ruby.
+No Xcode project exists at any point.
 
 ### Android: `shell/mobile_android.rb`
 
-The app has no Java code (`android:hasCode="false"`). Its screen is
-Android's own `NativeActivity`, which loads `libwerb.so` and calls the Ruby
-method `Shell.created`. From there Ruby calls Android's Java classes through
-JNI: it creates an `android.webkit.WebView` in a `FrameLayout` that keeps
-clear of the system bars, with Android's own `WebViewClient` and
-`WebChromeClient` (links stay in the web view; `alert()` and `confirm()`
-show). A `NativeActivity` draws its window itself; the shell hands the
-drawing back (`takeSurface(null)`) so that ordinary views appear. Keys and
-touches arrive in Ruby first and are passed on, except Back, which goes back
-a page while there is one. The splash is a second web view over the first,
-as on iOS. With no Java of our own there is nothing the web view can call
-back, so a 20 ms timer asks it whether the page has loaded, until the first
-page is up.
+The screen is `werb.Screen`, a subclass of Android's `NativeActivity`, which
+loads `libwerb.so` and calls the Ruby method `Shell.created`. From there Ruby
+calls Android's Java classes through JNI: a `WebView` in a `FrameLayout` that
+keeps clear of the system bars, the splash over it, and so on.
 
-`lib/werb/android.rb` assembles the `.apk` in Ruby: the binary
-AndroidManifest.xml, the resource table for the icon, the zip with the
-library stored on a 16 KB boundary, and the signature (APK Signature Scheme
-v2, RSA with SHA-256, through Ruby's OpenSSL). The debug key is made on
-first use and kept in `~/.werb/android-debug.pem`.
+`lib/werb/android.rb` writes the `.apk` in Ruby: the binary
+AndroidManifest.xml, the resource table (colours, icons, the theme), the zip
+with the libraries on 16 KB boundaries, and the signature (APK Signature
+Scheme v2, through Ruby's OpenSSL). `lib/werb/bundle.rb` writes the `.aab`
+from the same parts: manifest and resources in protocol buffers, and a .jar
+signature.
 
-### Building the shells (maintainers)
+Two things in it are unusual and were decided on purpose. Both are flagged
+again at the end.
+
+**1. `CALLER`: machine instructions as numbers.** JNI is a table of function
+pointers, and Spinel's interop can only call functions that have a name.
+`CALLER` in `shell/mobile_android.rb` is an Array of fourteen arm64
+instruction words, each commented, which Ruby copies into memory at start
+and reaches through `bsearch`: it loads a function and its arguments from a
+record, calls it, and stores the answer. `CALLER_X86_64` is the same in 41
+bytes for Intel and AMD processors. They were read off the NDK's assembler
+once; no assembly file is in the repository. The clean fix is a
+call-by-address in Spinel itself (to propose upstream), after which both
+arrays go away.
+
+**2. `classes.dex`, written by Ruby (an experiment).** Android hands some
+events only to a Java object of the app's own: a chosen file, a permission
+prompt, a download, a link to another app, a failed page. `lib/werb/dex.rb`
+therefore writes a `classes.dex` of 2096 bytes, as bytes, from Ruby. No Java
+or Kotlin source exists, and neither `javac` nor `d8` is used. It declares
+four classes and nothing else:
+
+| Class | Extends | Methods declared `native` (their bodies are Ruby, in `libwerb.so`) |
+|---|---|---|
+| `werb.Screen` | `NativeActivity` | `onActivityResult`, `onRequestPermissionsResult` |
+| `werb.Pages` | `WebViewClient` | `shouldOverrideUrlLoading`, `onPageFinished`, `onReceivedError`, `onRenderProcessGone` |
+| `werb.Asks` | `WebChromeClient` | `onShowFileChooser`, `onPermissionRequest`, `onGeolocationPermissionsShowPrompt` |
+| `werb.Downloads` | `Object`, implements `DownloadListener` | `onDownloadStart` |
+
+The only bytecode in it is each class's constructor: call the parent's
+constructor, return (two instructions). Ruby registers its methods for the
+native ones with JNI's `RegisterNatives`. Android's own `dexdump` reads the
+file, and Android 14 and 16 load it. The experiment lives in its own commits
+(`053958f`, `bc07892`, `9c0c26d`) and can be reverted; without it the Android
+app still shows pages, but loses uploads, permissions, downloads, links to
+other apps and its own "could not be reached" page.
+
+### Building the runtimes (maintainers)
 
     SPINEL=path/to/spinel rake shell:ios shell:android
 
 Spinel turns `shell/mobile.rb` into C on the Mac; Xcode's clang compiles it
-for iOS and the NDK's clang for Android, together with Spinel's runtime
-library, which the same task builds for each system from Spinel's sources
-into `build/`. For Android the shell is a library (`--ext-init werb_boot
---ext-entry Shell.created`). `rake smoke:ios[simulator]` and
-`rake smoke:android[serial]` run a sample app and check its trace for
-"first page shown". The `mobile` job of `.github/workflows/build-shells.yml`
-does the same on GitHub (written, not yet run there).
+for iOS and the NDK's clang for Android (arm64 and x86_64), together with
+Spinel's runtime library, which the same task builds for each system.
+
+    rake smoke:ios[simulator]  smoke:android[serial]      a development build shows its page
+    rake packages:ios[simulator]                          build and dist from one werb.rb; the .ipa checked;
+                                                          the release installed in the Simulator; page checked
+    rake packages:android[serial]                         the same; the release .apk installed; version, not
+                                                          debuggable, page checked
+    rake packages:mobile[simulator,serial]                both
+
+The `ios` and `android` jobs of `.github/workflows/ci.yml` run the two
+package checks on every push: on a macOS runner with the Simulator, and on a
+Linux runner with an x86_64 emulator.
 
 ## How it compares
 
@@ -143,96 +264,65 @@ Kotlin, Flutter, React Native, Tauri and Ruflet, each showing the same page
 in the iOS Simulator and an Android emulator (size, time to page, memory,
 what must be installed).
 
-## One thing to decide: how Ruby calls JNI
-
-**Every source file is still Ruby, but one of them holds fourteen machine
-instructions.** JNI is a table of function pointers, and Spinel's interop
-can only call functions that have a name. iOS does not have the problem
-(`objc_msgSend` has a name). On Android something must call "the function at
-this address", and no function in Android's C library does that with four
-arguments and a pointer back (`bsearch`, `qsort` and the like pass two).
-
-What stands there now: `CALLER` in `shell/mobile_android.rb`, an Array of
-fourteen arm64 instruction words, each commented, which Ruby copies into
-memory at start (`mmap`, `mprotect`) and reaches through `bsearch`. It loads
-a function and its arguments from a record, calls it, and stores the answer.
-It is why there is no shell for x86_64 Android (old emulators on Intel
-computers); that would be a second such Array. The instruction words were
-read off the NDK's assembler once; no assembly file is in the repository.
-
-The alternatives, smallest first:
-
-1. **Keep it.** No other language, no extra tool, 56 bytes. But it is
-   machine code, written as numbers.
-2. **A call-by-address in Spinel.** The right fix: a form of `ffi_func` that
-   takes the address at run time. A change to Spinel (github.com/matz/spinel),
-   to propose upstream; `CALLER` and the `bsearch` detour would go away.
-3. **Spinel's `ffi` package** (`FFI::Function`), which calls by address
-   through libffi. No source of ours, but libffi (C) would be compiled for
-   Android and linked in, and the shell grows.
-4. **A few lines of C** (`ffi_source`). Against the rule; not done.
-
-Until one of these is chosen, Android stays as it is: working, and flagged.
-
 ## What is verified, and how
 
-On this Mac (Apple Silicon, Xcode 27.2, Android SDK with NDK 29), 13 December 2026.
-Screenshots are in `docs/screenshots/`.
+On one Mac (Apple Silicon, Xcode 27.2, Android SDK), 13 December 2026, and
+on GitHub's runners. Screenshots are in `docs/screenshots/`.
 
 | What | How it was checked |
 |---|---|
-| iOS shell compiles from Ruby for iPhone and Simulator | `rake shell:ios`; `otool -l` shows platform 2 (iOS) and 7 (Simulator), minimum iOS 15.0 |
-| iOS app shows https://example.com | iPhone 17 Pro simulator, iOS 26.4: screenshot `ios-simulator-example-com.png`; trace "first page shown" |
-| Splash, icon and name on iOS | `ios-simulator-splash.png` (slow test page), `ios-simulator-home-screen.png` |
-| `alert()`, `confirm()` on iOS | test page: `confirm` answered `true` after tapping OK (`ios-simulator-alert.png`) |
-| Link with `target="_blank"` on iOS | test page: second page opened in the same view |
-| `werb dev ios` | local server started, shown in the Simulator, stopped when the app was closed |
-| Android shell compiles from Ruby | `rake shell:android` (NDK 29, API level 24) |
-| Android app shows https://example.com | emulator, Android 16 (API 36), arm64: `android-emulator-example-com.png` |
-| Splash, icon and name on Android | `android-emulator-splash.png`; launcher icon seen on the home screen |
-| `alert()`, `confirm()`, links, Back on Android | test page: `confirm` answered `true`; link opened; Back returned to the first page, Back again left the app (`android-emulator-confirm.png`, `-link.png`) |
-| Typing on Android | text field focused, keyboard shown, page resized above it (`android-emulator-keyboard.png`) |
-| The .apk made in Ruby is valid | installs on the emulator; `apksigner verify` accepts the v2 signature; `zipalign -c -P 16` accepts the alignment; `aapt2 dump badging` reads the manifest and icon |
-| `werb dev android` | local server reached through `adb reverse`; stopped when the app was left |
-| Settings, packaging, signature | `ruby -Ilib -Itest test/werb_test.rb` (28 tests; the .apk signature is checked there in Ruby). The same suite passes on GitHub for the branch, on macOS, Linux and Windows |
+| Release .apk from `werb dist android` | `rake packages:android` on the arm64 emulator (Android 16) and on GitHub (x86_64 emulator, Android 14): installed from `dist/`, version and build number read back, not debuggable, "first page shown" (`android-release-apk.png`). `apksigner verify` accepted an earlier build of it |
+| Release .aab from `werb dist android --aab` | `bundletool validate` accepts it; `jarsigner -verify` says verified; the .apk bundletool makes from it installs and shows the page (`android-from-aab.png`). bundletool was the copy in Gradle's cache; nothing was installed |
+| Release for the Simulator from `werb dist ios-simulator` | `rake packages:ios`, here (iOS 26.4) and on GitHub: unzipped from `dist/`, installed, "first page shown" (`ios-simulator-release.png`) |
+| .ipa from `werb dist ios` | same task: `Payload/Name.app`, `codesign --verify --strict` (ad hoc identity), version, build number, iPhoneOS, no local-network exception, icons and launch picture present |
+| x86_64 Android runtime | only on GitHub's emulator (this Mac's emulators are arm64) |
+| iPad, and iOS 17 | iPad Air 11-inch simulator, iOS 17.4: page and home-screen icon (`ipad-ios17-example-com.png`, `ipad-home-screen.png`) |
+| Launch without a flash, light and dark | screen recordings cut into frames, both systems (`*-launch-sequence*.png`) |
+| iOS: `prompt()` | text typed, the page received it (`ios-prompt.png`) |
+| iOS: download | attachment link: share sheet with the file, 32 bytes (`ios-download.png`) |
+| iOS: `<input type=file>` | picker shown, photo chosen, the page read name and size (`ios-file-input.png`, `ios-file-chosen.png`) |
+| iOS: camera | the page got a video track. The Simulator showed no system prompt for it, so the reason text was not seen |
+| iOS: position | iOS's prompt with the reason from `app.permissions`, WebKit's prompt, then the coordinates set on the Simulator (`ios-location-permission.png`, `ios-position.png`) |
+| iOS: `sms:` link | Messages opened with the number (`ios-external-link.png`) |
+| iOS: cookies | a counter in a cookie went up across quitting and starting the app. (In the Simulator it also went on counting in a second sample app showing the same address, which was not looked into) |
+| iOS: web view process stopped | its process killed from the Mac: the page loaded again |
+| iOS: pull to refresh, rotation | one pull, one reload; rotated without reloading (`ios-rotated.png`) |
+| Android: camera | Android's prompt, then a video track (`android-camera-permission.png`) |
+| Android: file chooser, download, `mailto:` | file chosen and read by the page; file in Downloads; Gmail opened (`android-file-chosen.png`, `android-download.png`, `android-mailto.png`) |
+| Android: `prompt()` | Android's dialog; the page received the text (`android-prompt.png`) |
+| Android: cookies, rotation, unreachable page, Back | `android-cookie-kept.png`, `android-rotated.png`, `android-unreachable.png` |
+| `status_bar: :hidden` with `edge_to_edge: true` | both systems (`*-hidden-bar-edge-to-edge.png`) |
+| Settings, icons, PNG code, packaging, signatures, the dex | `rake test` (32 tests); it passes on GitHub on macOS, Linux and Windows |
 
 ## What is not verified or not there
 
-- **A real iPhone, and iOS signing.** `werb dist ios` copies the profile,
-  takes the entitlements from it and runs `codesign` with your identity. That
-  code has never run: no Apple identity was available. Expect to adjust it.
-  Uploading to App Store Connect is not part of werb (Transporter or
-  `xcrun altool` take the .ipa).
-- **A real Android phone, and Android below 16.** Only the API 36 emulator
-  was used. The manifest says Android 7 (API 24) and up; untested.
-- **Google Play.** Play takes new apps as .aab bundles, not .apk. werb makes
-  an .apk (direct download, other stores, testing). Writing an .aab in Ruby
-  is possible (protobuf manifest and resources) but is not done.
-- **Android, where Java would have to call back.** With no Java class of
-  our own, the web view cannot hand these to the shell: file uploads
-  (`<input type=file>`), camera and microphone prompts, downloads,
-  `mailto:` and `tel:` links, a "could not be reached" page of our own
-  (Android's built-in error page shows instead), full-screen video. The
-  all-Ruby way to get them: let Ruby also write a small `classes.dex` whose
-  classes only declare native methods, implemented in Ruby (no Java source;
-  some dozen bytes of Dalvik bytecode for a constructor). Not done; it is
-  the same kind of decision as `CALLER`.
-- **iOS:** `prompt()` is not shown; downloads are not handled; camera and
-  microphone would need usage texts in Info.plist, which `werb.rb` cannot
-  set yet. `<input type=file>` uses WebKit's own picker (not tried).
-- **Simulators on Intel Macs, x86_64 Android emulators:** no shell.
-- **`status_bar: :hidden`** is implemented on iOS only, and was not looked at.
-  `edge_to_edge: true` was not looked at on either system.
-- **Pages with emoji in the splash text or name on Android:** texts go to
-  Java as "modified UTF-8"; characters outside the basic plane may come out wrong.
-- **The CI job** for the phone shells has not run.
+- **A real iPhone, and real iOS signing.** `werb dist ios` copies the
+  profile, takes the entitlements from it and runs `codesign` with your
+  identity. Only the ad hoc identity has gone through that code; no Apple
+  team or profile was available. Uploading to App Store Connect is not part
+  of werb (Transporter takes the .ipa).
+- **The App Store icon without Xcode** (see Icons).
+- **A real Android phone.** Emulators only: Android 16 (arm64) and 14
+  (x86_64). The manifest says Android 7 and up; nothing below 14 was run.
+- **An upload to Google Play** of the .aab.
+- **Position on Android:** the prompts appear and are granted, but the
+  emulator gave no position (the page reported a timeout), so no value was seen.
+- **No web view on an Android device:** the code is there; the emulator's
+  web view could not be removed to try it.
+- **Android launcher masks:** the adaptive icon was seen in the launcher's
+  one shape; other shapes and the themed (monochrome) icon were not looked at.
+- **`edge_to_edge: true` on its own** was looked at on Android only.
+- **iOS `mailto:` and `tel:`:** the Simulator has no Mail or Phone; `sms:` went through the same code.
+- **Simulators on Intel Macs:** no runtime.
+- **Names with emoji on Android:** texts go to Java as "modified UTF-8";
+  characters outside the basic plane may come out wrong.
 
 ## Decisions for the owner
 
-1. How Ruby calls JNI on Android (above): keep `CALLER`, or ask Spinel for a
-   call-by-address, or link libffi.
-2. Whether Ruby may write a `classes.dex` (declarations only) to unlock
-   uploads, permissions and downloads on Android.
-3. Apple: which team and identity sign the iOS app; then `werb dist ios`
-   can be tried for real.
-4. Android: the release keystore, and whether Google Play (.aab) matters.
+1. **`CALLER`** stays as it is, as decided, now in two arrays (arm64,
+   x86_64). Proposing a call-by-address to Spinel would remove both.
+2. **The Ruby-written `classes.dex`** is an experiment: keep it, or revert
+   its three commits and lose the Android features listed above.
+3. **Apple:** which team, identity and profile sign the iOS app; then
+   `werb dist ios` can be tried on a phone for the first time.
+4. **Android:** the release keystore; then the .aab can be tried on Google Play.
