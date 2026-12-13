@@ -12,11 +12,23 @@ Windows and Linux. Its runtime is Ruby source compiled
 ahead of time by [Spinel](https://github.com/matz/spinel), and it renders with
 the web view each operating system already has.
 
-[Quick start](#quick-start) · [Benchmarks](#benchmarks) · [Configuration](#configuration) · [Packaging](#packaging) · [How it works](#how-it-works)
+[Install](#install) · [Quick start](#quick-start) · [Benchmarks](#benchmarks) · [Configuration](#configuration) · [Packaging](#packaging) · [How it works](#how-it-works)
 
 </div>
 
 ---
+
+## Install
+
+```bash
+gem install werb
+```
+
+Or add it to your app's Gemfile:
+
+```bash
+bundle add werb
+```
 
 ## All of it
 
