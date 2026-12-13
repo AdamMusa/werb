@@ -1,3 +1,30 @@
+# Second run: every window in front (2026-12-13)
+
+The first run (below) started each program directly, and macOS left some
+windows behind others; a hidden web view is not drawn, which made Tauri and
+Flutter look lighter than they are. This run starts each app through `open`,
+as a person would, so its window comes to the front. All 30 measured runs
+(6 tools × 5) drew the page. The harness is `harness.rb`; the first run's
+numbers are kept below for the record, but these supersede them.
+
+| Tool | Launch to page loaded: median (min–max) | phys_footprint: app / web engine / total | RSS total | Page drawn |
+| --- | ---: | ---: | ---: | ---: |
+| werb | 1046 ms (1011–1153) | 26.2 / 118.6 / 144.8 MB | 247 MB | 5/5 |
+| Rust (wry + tao) | 1360 ms (992–1807) | 25.4 / 125.5 / 150.8 MB | 190 MB | 5/5 |
+| Tauri | 1170 ms (1061–1467) | 26.7 / 122.6 / 149.3 MB | 202 MB | 5/5 |
+| Electron | 1598 ms (1312–2031) | 41.4 / 173.4 / 214.5 MB | 407 MB | 5/5 |
+| Flutter | 1489 ms (1142–2908) | 33.0 / 126.9 / 160.4 MB | 211 MB | 5/5 |
+| Ruflet | 1525 ms (1347–1591) | 78.2 / 126.8 / 204.6 MB | 241 MB | 5/5 |
+
+Notes: times include `open`'s own start-up cost (the same for every tool) and
+the network. In one werb run six WebKit helper processes appeared after launch
+instead of three (another app on the machine started a web view); medians are
+used throughout. Electron's "web engine" figure is its own helper processes.
+RSS counts memory shared with other processes and swings with what else is
+running, which is why the README quotes phys_footprint.
+
+---
+
 # Desktop shell benchmark: one window showing https://alkimist.dev/
 
 Date: 2026-12-13 (run started 00:14 local time).

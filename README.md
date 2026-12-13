@@ -94,31 +94,31 @@ smaller than Electron.
 
 | | Launch to page loaded | Memory, the app itself | Memory, with the web engine |
 |---|---:|---:|---:|
-| **werb** | **905 ms** (880–948) | 28 MB | 145 MB |
-| Rust (wry + tao) | 927 ms (888–956) | 28 MB | 145 MB |
-| Tauri 2 | 950 ms (947–1004) | 27 MB | being re-measured ¹ |
-| Flutter | 1019 ms (1001–1390) | 32 MB | being re-measured ¹ |
-| Electron | 1056 ms (896–1168) | 43 MB | 216 MB |
-| Ruflet | 1222 ms (1200–1928) | 91 MB | 210 MB ² |
+| **werb** | **1046 ms** (1011–1153) | 26 MB | **145 MB** |
+| Tauri 2 | 1170 ms (1061–1467) | 27 MB | 149 MB |
+| Rust (wry + tao) | 1360 ms (992–1807) | 25 MB | 151 MB |
+| Flutter | 1489 ms (1142–2908) | 33 MB | 160 MB |
+| Ruflet | 1525 ms (1347–1591) | 78 MB | 205 MB ¹ |
+| Electron | 1598 ms (1312–2031) | 41 MB | 215 MB |
 
-*Launch to page loaded*: median (range), from starting the program to its
-"page finished loading" event; the page comes over the internet.
+*Launch to page loaded*: median (range) of five runs, from opening the app to
+its "page finished loading" event; the page comes over the internet.
 *Memory*: what macOS charges each process (`phys_footprint`, the figure
 Activity Monitor shows), ten seconds after the page has loaded. *The app
 itself* is the tool's own process; *with the web engine* adds the processes
-that draw the page.
+that draw the page. Every app was opened in front and its window captured
+afterwards to confirm the page was really drawn — all 30 runs were.
 
-**How to read this.** Werb, Rust and Tauri all draw with the same system web
-view, and once a page is on screen that web view is nearly all of the cost:
-the three are level on start-up and memory, within the run-to-run spread. What
-werb changes is everything around the web view — the size of what you ship,
-the toolchain you need, and the language you work in. Electron pays for
-carrying its own browser in both size and memory.
+**How to read this.** Werb, Tauri and Rust all draw with the same system web
+view, and once a page is on screen that web view is nearly all of the cost.
+The three are level on memory, a megabyte or two apart, and their start-up
+ranges overlap, so werb's lead in the median here is not a claim that it is
+faster. What werb changes is everything around the web view: the size of what
+you ship, the toolchain you need, and the language you work in. Flutter and
+Ruflet add their own engine's memory on top, and Electron pays for carrying a
+whole browser.
 
-¹ In the first run the Tauri and Flutter windows stayed blank behind other
-windows, which made them look lighter than they are. They are being measured
-again with the page drawn.<br>
-² Ruflet 0.0.23 did not build as published on this toolchain and needed local
+¹ Ruflet 0.0.23 did not build as published on this toolchain and needed local
 patches; its row is not reproducible from the released gems alone.
 
 Full method, raw numbers and every caveat: [benchmarks/RESULTS.md](benchmarks/RESULTS.md).
