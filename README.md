@@ -59,6 +59,21 @@ Same page, same Mac (Apple Silicon), smallest possible app in each tool.
 Time to first page is the same for all three, about 0.45 s: at that point the
 operating system's web view is the cost, not the shell. Memory is the same story.
 
+## On phones (experimental)
+
+The same app on iOS and Android, on the `mobile` branch: a Ruby shell
+compiled by Spinel, the system's own web view, nothing of your app inside.
+
+```bash
+werb dev ios              # in the iOS Simulator, served from this folder
+werb build android        # an .apk, made with nothing installed but Ruby
+```
+
+Both show a page in the iOS Simulator and in an Android emulator. Signing
+for real devices needs your Apple and Android keys, and one decision about
+Android is open. [docs/mobile.md](docs/mobile.md) has all of it: how it
+works, what was checked, what was not.
+
 ## How it works
 
 ```text

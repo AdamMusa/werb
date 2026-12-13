@@ -373,6 +373,13 @@ class WerbTest < Minitest::Test
       refute info.key?("NSAppTransportSecurity"), "https needs no exception"
       assert system("codesign", "--verify", app, err: File::NULL), "the Simulator app is not signed"
 
+      # Without Xcode's actool the icon goes in as plain images.
+      ENV["WERB_NO_ACTOOL"] = "1"
+      plain = builder(dir, "ios-simulator-arm64").build[:app]
+      assert File.exist?("#{plain}/AppIcon60x60@2x.png")
+      refute File.exist?("#{plain}/Assets.car")
+      ENV.delete("WERB_NO_ACTOOL")
+
       # For iPhones: assembled unsigned, and said so; an .ipa is refused until the developer's signing is set.
       phone = builder(dir, "ios-arm64")
       assert_equal ["iPhoneOS"], JSON.parse(IO.popen(["plutil", "-convert", "json", "-o", "-", "#{phone.build[:app]}/Info.plist"], &:read))["CFBundleSupportedPlatforms"]

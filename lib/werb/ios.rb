@@ -7,9 +7,10 @@ require_relative "archive"
 module Werb
   # Assembles the iOS app: the shell (shells/ios-*/werb, Ruby compiled by
   # Spinel), the settings, the icon and the Info.plist that describes them to
-  # iOS. Xcode's command-line tools do the parts only they can: compiling the
-  # icon (actool), signing (codesign) and driving the Simulator (simctl).
-  # No Xcode project is made and nothing is compiled here.
+  # iOS. No Xcode project is made and nothing is compiled here. What it uses
+  # of the Mac: codesign and sips, which every Mac has; and, where Xcode is
+  # installed, its actool (the icon in the form the App Store asks for) and
+  # simctl (the Simulator).
   class IOS
     MINIMUM = "15.0"
     ORIENTATIONS = {
@@ -46,8 +47,7 @@ module Werb
     def simulator? = @platform.include?("simulator")
 
     def build
-      raise Error, "An iOS app can only be built on a Mac with Xcode (it is signed and its icon compiled by Xcode's tools)." unless Werb.platform.start_with?("macos")
-      raise Error, "Xcode was not found. Install Xcode, then run: sudo xcode-select -s /Applications/Xcode.app" unless system("xcrun", "--sdk", "iphoneos", "--show-sdk-path", out: File::NULL, err: File::NULL)
+      raise Error, "An iOS app can only be built on a Mac (it is signed by macOS's codesign)." unless Werb.platform.start_with?("macos")
 
       shell = Werb.shell(@platform)
       app = File.join(@output, "#{@config.name}.app")
@@ -114,7 +114,7 @@ module Werb
         "MinimumOSVersion" => MINIMUM, "LSRequiresIPhoneOS" => true, "UIDeviceFamily" => [1, 2],
         "UIRequiredDeviceCapabilities" => ["arm64"],
         # An app with no launch screen is drawn letterboxed, at the size of an old iPhone.
-        "UILaunchScreen" => background ? { "UIColorName" => "LaunchBackground" } : {},
+        "UILaunchScreen" => background && IOS.actool? ? { "UIColorName" => "LaunchBackground" } : {},
         # RubySceneDelegate is made at run time by shell/mobile_ios.rb.
         "UIApplicationSceneManifest" => {
           "UIApplicationSupportsMultipleScenes" => false,
@@ -136,6 +136,7 @@ module Werb
     def assets(app)
       icon = @config.icon_for("ios") || @config.icon_path
       return {} unless icon || background
+      return loose_icons(app, icon) unless IOS.actool?
 
       Dir.mktmpdir do |dir|
         catalog = File.join(dir, "Assets.xcassets")
@@ -167,6 +168,22 @@ module Werb
         added, = Open3.capture2("plutil", "-convert", "json", "-o", "-", partial)
         JSON.parse(added)
       end
+    end
+
+    # Whether Xcode's asset compiler is on this Mac (WERB_NO_ACTOOL: act as if not).
+    def self.actool? = !ENV["WERB_NO_ACTOOL"] && system("xcrun", "--find", "actool", out: File::NULL, err: File::NULL)
+
+    # Without Xcode: the icon as plain images inside the app, which iPhones
+    # show on the home screen. (The App Store also wants the compiled form,
+    # so a build for the store needs Xcode installed.)
+    def loose_icons(app, icon)
+      return {} unless icon
+
+      { "AppIcon60x60@2x.png" => 120, "AppIcon60x60@3x.png" => 180, "AppIcon76x76@2x~ipad.png" => 152, "AppIcon83.5x83.5@2x~ipad.png" => 167 }.each do |name, size|
+        run("sips", "-s", "format", "png", "-z", size.to_s, size.to_s, icon, "--out", File.join(app, name))
+      end
+      { "CFBundleIcons" => { "CFBundlePrimaryIcon" => { "CFBundleIconFiles" => %w[AppIcon60x60] } },
+        "CFBundleIcons~ipad" => { "CFBundlePrimaryIcon" => { "CFBundleIconFiles" => %w[AppIcon60x60 AppIcon76x76 AppIcon83.5x83.5] } } }
     end
 
     # Signs the app for iPhones with the developer's own Apple identity and

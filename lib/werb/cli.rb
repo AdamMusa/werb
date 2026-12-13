@@ -111,6 +111,11 @@ module Werb
           # app.license   = "Proprietary"
           # app.categories "Utility"    # Linux menu sections: Office, Network, Development, …
           # app.icon macos: "art/app.icns", windows: "art/app.ico"   # your own file for one system
+
+          # On phones (`werb dev ios`, `werb build android`, …; see docs/mobile.md).
+          # app.mobile orientation: :portrait, status_bar: :light, background: "#0b1020"
+          # app.ios identity: "Apple Distribution: Your Company (TEAMID)", profile: "ios/app.mobileprovision"
+          # app.android keystore: "android/release.p12", password: ENV["ANDROID_KEYSTORE_PASSWORD"]
         end
       RUBY
     end
@@ -206,7 +211,8 @@ module Werb
       return run_on_android(config, url, options) if system == "android"
 
       platform = "ios-simulator-arm64"
-      raise Error, "The iOS Simulator runs on a Mac with Apple Silicon and Xcode." unless Werb.platform == "macos-arm64"
+      raise Error, "The iOS Simulator needs a Mac with Apple Silicon." unless Werb.platform == "macos-arm64"
+      raise Error, "The iOS Simulator comes with Xcode, which was not found. Install Xcode, then run: sudo xcode-select -s /Applications/Xcode.app" unless Kernel.system("xcrun", "--find", "simctl", out: File::NULL, err: File::NULL)
 
       device = Simulator.pick(options[:device] || ENV["WERB_SIMULATOR"])
       puts "Starting #{device["name"]}…" if Simulator.boot(device)

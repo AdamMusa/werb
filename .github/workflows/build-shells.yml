@@ -89,3 +89,34 @@ jobs:
         with:
           name: shell-windows-x86_64
           path: build/werb.exe
+
+  # The phone shells: the same Ruby, compiled for iOS with Xcode's compiler and
+  # for Android with the NDK's (both come with the macOS runner).
+  mobile:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+      - name: Build Spinel
+        run: |
+          git clone https://github.com/matz/spinel.git vendor/spinel
+          git -C vendor/spinel checkout "$SPINEL_REVISION"
+          make -C vendor/spinel deps
+          make -C vendor/spinel -k -j4 || true
+          test -x vendor/spinel/spinel
+      - name: Build the iOS shells
+        run: bundle exec rake shell:ios
+      - name: Build the Android shell
+        run: ANDROID_NDK="$ANDROID_NDK_LATEST_HOME" bundle exec rake shell:android
+      - name: Show a page in the iOS Simulator
+        run: bundle exec rake smoke:ios
+      - uses: actions/upload-artifact@v4
+        with:
+          name: shells-mobile
+          path: |
+            shells/ios-arm64/werb
+            shells/ios-simulator-arm64/werb
+            shells/android-arm64/werb

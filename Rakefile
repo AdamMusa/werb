@@ -212,3 +212,58 @@ namespace :shell do
     puts "#{output}: #{File.size(output)} bytes"
   end
 end
+
+# A sample app for the phone smoke tests: example.com under the name Werb Sample.
+def in_mobile_sample
+  require "tmpdir"
+  Dir.mktmpdir do |dir|
+    File.write("#{dir}/werb.rb", <<~RUBY)
+      Werb.configure do |app|
+        app.name = "Werb Sample"
+        app.url = "https://example.com"
+        app.identifier = "dev.werb.sample"
+      end
+    RUBY
+    Dir.chdir(dir) { yield }
+  end
+end
+
+# Waits up to a minute for the shell's trace to say that the page is up.
+def page_shown?
+  60.times do
+    return true if yield.include?("first page shown")
+
+    sleep 1
+  end
+  false
+end
+
+namespace :smoke do
+  desc "Run a sample app in the iOS Simulator and check that its page appears: rake smoke:ios[simulator]"
+  task :ios, [:device] do |_, args|
+    werb = File.expand_path("exe/werb")
+    in_mobile_sample do
+      command = [RbConfig.ruby, werb, "preview", "ios", "--no-window", *(args[:device] ? ["--device", args[:device]] : [])]
+      runner = Process.spawn({ "WERB_DEBUG" => "1" }, *command, out: "trace.log", err: [:child, :out])
+      shown = page_shown? { File.read("trace.log") }
+      puts File.read("trace.log")
+      system("xcrun", "simctl", "terminate", args[:device] || "booted", "dev.werb.sample")
+      Process.wait(runner)
+      abort "The iOS app did not show a page." unless shown
+    end
+  end
+
+  desc "Run a sample app on the connected Android emulator or phone and check that its page appears: rake smoke:android[serial]"
+  task :android, [:device] do |_, args|
+    werb = File.expand_path("exe/werb")
+    adb = ["adb", *(args[:device] ? ["-s", args[:device]] : [])]
+    in_mobile_sample do
+      system(*adb, "logcat", "-c")
+      sh({ "WERB_DEBUG" => "1" }, RbConfig.ruby, werb, "preview", "android", "--no-wait", *(args[:device] ? ["--device", args[:device]] : []))
+      shown = page_shown? { IO.popen([*adb, "logcat", "-d", "-s", "werb"], &:read) }
+      puts IO.popen([*adb, "logcat", "-d", "-s", "werb"], &:read)
+      system(*adb, "shell", "am", "force-stop", "dev.werb.sample")
+      abort "The Android app did not show a page." unless shown
+    end
+  end
+end

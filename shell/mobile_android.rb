@@ -444,6 +444,10 @@ module Desktop
   end
 
   def self.load_url(url)
+    # The splash may have coloured the web view; a page that sets no
+    # background of its own expects white.
+    number0(0xffffffff)
+    java_void($webview, "setBackgroundColor", "(I)V")
     object0(java_text(url))
     java_void($webview, "loadUrl", "(Ljava/lang/String;)V")
   end
@@ -484,7 +488,9 @@ module Shell
     $activity_object = Droid.activity_object(activity)
     $resources = Droid.strstr(Droid.activity_data_path(activity), "") || ""
     property = Droid.calloc(1, 96)
-    $debug = Droid.__system_property_get("debug.werb", property) > 0
+    # adb shell setprop debug.werb 1: trace to the system log (adb logcat -s werb).
+    Droid.__system_property_get("debug.werb", property)
+    $debug = Droid.strstr(property, "") == "1"
     $started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
     $splash_shown = false
     $requested = false

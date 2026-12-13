@@ -353,7 +353,7 @@ module Werb
       output = run("install", "-r", apk, serial: serial)
       raise Error, "The app could not be installed: #{output.strip.lines.last}" unless output.include?("Success")
 
-      run("shell", "setprop", "debug.werb", ENV["WERB_DEBUG"] ? "1" : "", serial: serial)
+      run("shell", "setprop", "debug.werb", ENV["WERB_DEBUG"] ? "1" : "0", serial: serial)
       run("shell", "am", "start", "-S", "-n", "#{package}/android.app.NativeActivity", serial: serial)
     end
 
