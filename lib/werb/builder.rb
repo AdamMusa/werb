@@ -3,13 +3,15 @@ require "tmpdir"
 require "open3"
 require_relative "archive"
 require_relative "setup"
+require_relative "ios"
 
 module Werb
   # Assembles the installable app: the shell, the settings and the icon.
   # Nothing of the Rails app itself is included; it stays on the server.
   class Builder
     # The package kinds each system can be built as; the first is the default.
-    FORMATS = { "macos" => %w[dmg zip], "windows" => %w[setup zip], "linux" => %w[deb rpm tar zip] }.freeze
+    FORMATS = { "macos" => %w[dmg zip], "windows" => %w[setup zip], "linux" => %w[deb rpm tar zip],
+                "ios" => %w[ipa], "android" => %w[apk] }.freeze
 
     def self.formats_for(platform) = FORMATS.fetch(platform.split("-").first)
 
@@ -38,8 +40,16 @@ module Werb
       when /\Amacos/   then build_macos
       when /\Awindows/ then build_windows
       when /\Alinux/   then build_linux
+      when /\Aios/     then (@mobile = IOS.new(@config, platform: @platform, output: @output, dist: @dist, formats: @formats)).build
       else raise Error, "Unknown platform #{@platform}."
       end
+    end
+
+    # Something the developer should know about what was just built, or nil.
+    def note
+      return unless @mobile.respond_to?(:unsigned?) && @mobile.unsigned?
+
+      "not signed, so it cannot be installed on an iPhone yet: set app.ios identity: and profile: in #{CONFIG_PATH} (docs/mobile.md)."
     end
 
     private

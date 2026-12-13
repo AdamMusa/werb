@@ -28,7 +28,12 @@ module Werb
 
   # The native shell for a platform: the program that opens the window and
   # draws the app. One prebuilt shell is needed per platform.
-  PLATFORMS = %w[macos-arm64 macos-x86_64 windows-x86_64 linux-x86_64 linux-arm64].freeze
+  DESKTOP_PLATFORMS = %w[macos-arm64 macos-x86_64 windows-x86_64 linux-x86_64 linux-arm64].freeze
+  # Phones and tablets. The Simulator is a platform of its own: it runs on the Mac.
+  MOBILE_PLATFORMS = %w[ios-arm64 ios-simulator-arm64 android-arm64 android-x86_64].freeze
+  PLATFORMS = (DESKTOP_PLATFORMS + MOBILE_PLATFORMS).freeze
+
+  def self.mobile?(platform) = platform.start_with?("ios", "android")
 
   def self.shells_dir = ENV["WERB_SHELLS"] || File.join(ROOT, "shells")
 
@@ -53,11 +58,12 @@ module Werb
   def self.resolve_targets(names)
     names = [platform] if names.empty?
     names.flat_map do |name|
-      next available_platforms if name == "all"
+      # "all" is every desktop system; phones are asked for by name.
+      next available_platforms & DESKTOP_PLATFORMS if name == "all"
       next [name] if PLATFORMS.include?(name)
 
       matches = PLATFORMS.select { |candidate| candidate.start_with?("#{name}-") }
-      raise Error, "Unknown target #{name.inspect}. Use macos, windows, linux, all, or one of: #{PLATFORMS.join(", ")}." if matches.empty?
+      raise Error, "Unknown target #{name.inspect}. Use macos, windows, linux, ios, android, all, or one of: #{PLATFORMS.join(", ")}." if matches.empty?
 
       # Prefer this machine's processor, then whichever shell exists.
       cpu = platform.split("-").last
@@ -80,6 +86,7 @@ module Werb
 
     def initialize
       @window, @splash, @icons, @categories = {}, {}, {}, nil
+      @mobile, @ios, @android = {}, {}, {}
     end
 
     # app.icon = "public/icon.png"          one PNG, converted for every system
@@ -107,11 +114,26 @@ module Werb
       @splash = enabled ? (@splash || {}).merge(options.transform_keys(&:to_s)) : false
     end
 
+    # app.mobile orientation: :portrait, status_bar: :light, background: "#0b1020"
+    #   orientation:  :portrait, :landscape or :all (the default)
+    #   status_bar:   :light or :dark text, :hidden; left out, it follows light and dark mode
+    #   background:   the colour behind the status bar and while launching (default: the splash background)
+    #   edge_to_edge: true to draw the page under the status bar and home indicator
+    #                 (for pages that use env(safe-area-inset-top) themselves)
+    #   build:        the build number, when a store wants one beside the version
+    def mobile(**options) = @mobile.merge!(options.to_h { |key, value| [key.to_s, value.is_a?(Symbol) ? value.to_s : value] })
+
+    # app.ios identity: "Apple Distribution: Your Company (TEAMID)", profile: "ios/app.mobileprovision"
+    def ios(**options) = @ios.merge!(options.transform_keys(&:to_s))
+
+    # app.android keystore: "android/release.p12", password: ENV["ANDROID_KEYSTORE_PASSWORD"]
+    def android(**options) = @android.merge!(options.transform_keys(&:to_s))
+
     def to_h
       { "name" => name, "url" => url, "server" => server, "identifier" => identifier, "version" => version, "icon" => icon,
         "description" => description, "publisher" => publisher, "email" => email, "license" => license,
         "homepage" => homepage, "categories" => @categories, "copyright" => copyright, "icons" => @icons,
-        "window" => @window, "splash" => @splash }.reject { |_, value| value.nil? || value == {} }
+        "window" => @window, "splash" => @splash, "mobile" => @mobile, "ios" => @ios, "android" => @android }.reject { |_, value| value.nil? || value == {} }
     end
   end
 
@@ -162,7 +184,7 @@ module Werb
     end
 
     # What the shell needs once it runs; the rest only describes the package.
-    SHELL_KEYS = %w[name url icon window splash].freeze
+    SHELL_KEYS = %w[name url icon window splash mobile].freeze
 
     # The settings in the form the native shell reads.
     def to_conf = Werb.conf(shell_data)
@@ -179,7 +201,8 @@ module Werb
     def publisher   = data["publisher"] || name
     def maintainer  = "#{publisher} <#{data["email"] || "nobody@localhost"}>"
 
-    ICON_KINDS = { "macos" => %w[.icns], "windows" => %w[.ico], "linux" => %w[.png .svg] }.freeze
+    ICON_KINDS = { "macos" => %w[.icns], "windows" => %w[.ico], "linux" => %w[.png .svg], "ios" => %w[.png], "android" => %w[.png] }.freeze
+    MOBILE_OPTIONS = { "orientation" => %w[portrait landscape all], "status_bar" => %w[light dark hidden] }.freeze
 
     # Your own icon file for one system ("macos", "windows", "linux"), if config/werb.rb names one.
     def icon_for(system)
@@ -206,10 +229,19 @@ module Werb
         problem("app.icon must be a PNG image") unless File.binread(path, 8) == "\x89PNG\r\n\x1a\n".b
       end
       (data["icons"] || {}).each do |system, relative|
-        kinds = ICON_KINDS[system] or problem("app.icon does not know the system #{system.inspect} (use macos, windows, linux)")
+        kinds = ICON_KINDS[system] or problem("app.icon does not know the system #{system.inspect} (use macos, windows, linux, ios, android)")
         problem("app.icon #{system}: was not found: #{relative}") unless File.file?(File.join(root, relative))
         problem("app.icon #{system}: must be a #{kinds.join(" or ")} file") unless kinds.include?(File.extname(relative).downcase)
       end
+      mobile = data["mobile"] || {}
+      unknown = mobile.keys - %w[orientation status_bar background edge_to_edge build]
+      problem("app.mobile does not know #{unknown.first}: (it knows orientation, status_bar, background, edge_to_edge, build)") unless unknown.empty?
+      MOBILE_OPTIONS.each do |option, values|
+        problem("app.mobile #{option}: must be #{values.map { ":#{_1}" }.join(", ")}") if mobile[option] && !values.include?(mobile[option])
+      end
+      problem("app.mobile background: must be a colour such as \"#0b1020\"") if mobile["background"] && !mobile["background"].to_s.match?(/\A#\h{6}\z/)
+      problem("app.mobile edge_to_edge: must be true or false") unless [nil, true, false].include?(mobile["edge_to_edge"])
+      problem("app.mobile build: must be a whole number") if mobile["build"] && !mobile["build"].to_s.match?(/\A\d+\z/)
       self
     end
 

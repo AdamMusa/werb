@@ -122,3 +122,60 @@ task :packages do
   end
   puts "Packages: OK"
 end
+
+# ── Mobile shells ──
+#
+# The same Ruby (shell/mobile.rb), compiled by Spinel to C on this machine and
+# then to a program for the phone by that system's own compiler: Xcode's for
+# iOS, the Android NDK's for Android. Spinel's runtime library is built for
+# the phone the same way, from Spinel's own sources, into build/.
+SPINEL_HOME = File.dirname(File.realpath(SPINEL)).then { File.directory?("#{_1}/lib") ? _1 : File.dirname(_1) } rescue nil
+RUNTIME_MEMBERS = %w[sp_bigint sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc sp_slab sp_alloc sp_dtoa sp_marshal
+                     sp_format sp_format_nf sp_string sp_inspect sp_poly_cold sp_array sp_str sp_str_cold sp_str_crypt sp_hash
+                     sp_proc sp_exc sp_re sp_random sp_fiber sp_sched sp_io sp_iobuffer sp_cold sp_enum_str sp_process
+                     sp_process_status sp_rtclass sp_dsend sp_gc_none].freeze
+RUNTIME_REGEXP = %w[re_compile re_exec re_utf8 unicase re_spinel].freeze
+
+# Spinel's runtime for another system: build/<name>/libspinel_rt_nogc.a.
+def spinel_runtime(name, compiler, archiver: "ar", flags: [])
+  abort "Point SPINEL at the spinel command of a Spinel checkout." unless SPINEL_HOME
+  lib, out = "#{SPINEL_HOME}/lib", "build/#{name}/runtime"
+  archive = "build/#{name}/libspinel_rt_nogc.a"
+  return archive if File.exist?(archive)
+
+  FileUtils.mkdir_p(out)
+  common = %w[-c -Os -Wno-all -ffunction-sections -fdata-sections -ffp-contract=off -DSP_GC_NONE] + flags + ["-I#{lib}", "-I#{lib}/regexp", "-I#{lib}/regexp/shim"]
+  sources = RUNTIME_REGEXP.map { "#{lib}/regexp/#{_1}.c" } + RUNTIME_MEMBERS.map { "#{lib}/#{_1}.c" }
+  sources.each_slice(8) do |group|
+    group.map { |source| Thread.new { sh(*compiler, *common, source, "-o", "#{out}/#{File.basename(source, ".c")}.o", verbose: false) } }.each(&:join)
+  end
+  sh(*archiver, "rcs", archive, *sources.map { "#{out}/#{File.basename(_1, ".c")}.o" }, verbose: false)
+  archive
+end
+
+# shell/mobile.rb → C (by Spinel) → a program for `name` (by `compiler`).
+def mobile_shell(name, compiler, output, flags: [], link: [])
+  runtime = spinel_runtime(name, compiler, flags: flags)
+  generated = "build/#{name}/mobile_gen.c"
+  sh SPINEL, "shell/mobile.rb", "-O", "z", "--gc=none", "--cc=#{compiler.join(" ")}", "-c", "--force", "-o", generated
+  FileUtils.mkdir_p(File.dirname(output))
+  sh(*compiler, *%w[-Os -Wno-all -ffunction-sections -fdata-sections -ffp-contract=off -DSP_INT_OVERFLOW_MODE_RAISE], *flags,
+     "-I#{SPINEL_HOME}/lib", "-I#{SPINEL_HOME}/lib/regexp", generated, runtime, *link, "-lm", "-o", output)
+  puts "#{output}: #{File.size(output)} bytes"
+end
+
+IOS_MINIMUM = "15.0"
+IOS_LINK = %w[-framework UIKit -framework WebKit -framework Foundation -lobjc -Wl,-dead_strip].freeze
+
+namespace :shell do
+  desc "Build the iOS shells: iPhone (arm64) and the Simulator on Apple Silicon (needs Xcode)"
+  task :ios do
+    { "ios-arm64" => ["iphoneos", "arm64-apple-ios#{IOS_MINIMUM}"],
+      "ios-simulator-arm64" => ["iphonesimulator", "arm64-apple-ios#{IOS_MINIMUM}-simulator"] }.each do |name, (sdk, target)|
+      compiler = ["xcrun", "--sdk", sdk, "clang", "-target", target]
+      mobile_shell(name, compiler, "shells/#{name}/werb", link: IOS_LINK)
+      sh "xcrun", "--sdk", sdk, "strip", "-x", "shells/#{name}/werb"
+      puts "shells/#{name}/werb: #{File.size("shells/#{name}/werb")} bytes"
+    end
+  end
+end
