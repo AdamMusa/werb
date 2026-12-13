@@ -1,4 +1,5 @@
 require "zlib"
+require "stringio"
 require "rubygems/package"
 
 module Werb
@@ -7,6 +8,10 @@ module Werb
   module Archive
     module_function
 
+    # Packages built twice from the same files come out identical: every
+    # timestamp inside them is this one (SOURCE_DATE_EPOCH, as other tools use).
+    def stamp = Time.at(Integer(ENV["SOURCE_DATE_EPOCH"] || 315_619_200)).utc
+
     def files_in(folder)
       Dir.glob(File.join(folder, "**", "*"), File::FNM_DOTMATCH).select { File.file?(_1) }.sort
     end
@@ -14,7 +19,7 @@ module Werb
     # A .zip of `folder` (kept as the top-level entry), with Unix permissions.
     def zip(folder, destination)
       base = File.dirname(folder) + "/"
-      now = Time.now
+      now = stamp
       time = (now.hour << 11) | (now.min << 5) | (now.sec / 2)
       date = ((now.year - 1980) << 9) | (now.month << 5) | now.day
       central = "".b
@@ -43,6 +48,7 @@ module Werb
     def tar_gz(folder, destination)
       base = File.dirname(folder) + "/"
       Zlib::GzipWriter.open(destination, Zlib::BEST_COMPRESSION) do |gzip|
+        gzip.mtime = stamp
         Gem::Package::TarWriter.new(gzip) do |tar|
           files_in(folder).each do |path|
             data = File.binread(path)
@@ -51,6 +57,43 @@ module Werb
         end
       end
       destination
+    end
+
+    # A .tar.gz from a list of [path inside the archive, mode, contents];
+    # contents nil makes a folder. Used for the two halves of a .deb.
+    def tar_gz_entries(entries)
+      out = StringIO.new("".b)
+      gzip = Zlib::GzipWriter.new(out, Zlib::BEST_COMPRESSION)
+      gzip.mtime = stamp
+      Gem::Package::TarWriter.new(gzip) do |tar|
+        entries.each do |name, mode, data|
+          data ? tar.add_file_simple(name, mode, data.bytesize) { _1.write(data) } : tar.mkdir(name, mode)
+        end
+      end
+      gzip.finish
+      out.string
+    end
+
+    # A Debian package: an `ar` archive of a version marker, the control
+    # files and the files to install (each [absolute path, mode, contents]).
+    def deb(destination, control:, files:)
+      folders = files.flat_map { |path, _, _| parents(path) }.uniq.sort
+      data = tar_gz_entries(folders.map { [".#{_1}/", 0o755, nil] } + files.map { |path, mode, body| [".#{path}", mode, body] })
+      control_tar = tar_gz_entries([["./control", 0o644, control]])
+      File.open(destination, "wb") do |out|
+        out.write("!<arch>\n")
+        [["debian-binary", "2.0\n"], ["control.tar.gz", control_tar], ["data.tar.gz", data]].each do |name, body|
+          out.write(format("%-16s%-12d%-6d%-6d%-8s%-10d`\n", name, stamp.to_i, 0, 0, "100644", body.bytesize), body)
+          out.write("\n") if body.bytesize.odd?
+        end
+      end
+      destination
+    end
+
+    # "/opt/app/bin" → ["/opt", "/opt/app"]
+    def parents(path)
+      parts = path.split("/").reject(&:empty?)[0...-1]
+      parts.each_index.map { |i| "/" + parts[0..i].join("/") }
     end
 
     # Width and height of a PNG, read from its header.

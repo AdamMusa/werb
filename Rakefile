@@ -43,15 +43,82 @@ namespace :shell do
   end
 end
 
+# Runs a shell and answers whether it reported showing a page. With no
+# address the program is a packaged app and shows the one in its settings.
+def shows_page?(program, *address)
+  require "open3"
+  env = { "WERB_DEBUG" => "1", "WERB_QUIT_AFTER" => "25" }
+  if WINDOWS
+    # A window program on Windows has no console; its trace is collected in a file.
+    system(env, [program, program], *address, err: "smoke.log")
+    output = File.read("smoke.log")
+  else
+    output, = Open3.capture2e(env, [program, program], *address)
+  end
+  puts output
+  output.include?("first page shown")
+end
+
 desc "Open a page with a shell and check that it appears: rake smoke[path/to/werb]"
 task :smoke, [:shell] do |_, args|
-  require "open3"
   shell = args[:shell] || (WINDOWS ? "build/werb.exe" : "build/werb")
-  env = { "WERB_DEBUG" => "1", "WERB_QUIT_AFTER" => "25" }
-  log = WINDOWS ? "smoke.log" : nil
-  # A Windows GUI program has no console, so its trace is collected from a file.
-  output, = WINDOWS ? Open3.capture2e(env, "cmd", "/c", "#{shell.tr("/", "\\")} https://example.com 2> #{log}") : Open3.capture2e(env, shell, "https://example.com")
-  output += File.read(log) if log && File.exist?(log)
-  puts output
-  abort "The shell did not show a page." unless output.include?("first page shown")
+  abort "The shell did not show a page." unless shows_page?(shell, "https://example.com")
+end
+
+desc "Package a sample app for this system, install it as a user would, and run it"
+task :packages do
+  require "tmpdir"
+  werb = File.expand_path("exe/werb")
+  Dir.mktmpdir do |dir|
+    FileUtils.mkdir_p(%W[#{dir}/bin #{dir}/config])
+    File.write("#{dir}/bin/rails", "")
+    File.write("#{dir}/config/werb.rb", <<~RUBY)
+      Werb.configure do |app|
+        app.name = "Werb Sample"
+        app.url = "https://example.com"
+        app.publisher = "Werb"
+        app.email = "sample@example.com"
+        app.description = "A sample app packaged by werb"
+      end
+    RUBY
+    Dir.chdir(dir) do
+      sh RbConfig.ruby, werb, "dist"
+      case RbConfig::CONFIG["host_os"]
+      when /darwin/
+        image = Dir["dist/*.dmg"].first or abort "No .dmg was made."
+        sh "hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint", "#{dir}/volume", image
+        begin
+          abort "No Applications shortcut in the disk image." unless File.symlink?("volume/Applications")
+          abort "The app in the disk image did not show a page." unless shows_page?("volume/Werb Sample.app/Contents/MacOS/WerbSample")
+        ensure
+          sh "hdiutil", "detach", "#{dir}/volume"
+        end
+      when /linux/
+        package = Dir["dist/*.deb"].first or abort "No .deb was made."
+        sh "sudo", "apt-get", "install", "-y", "./#{package}"
+        abort "No menu entry was installed." unless File.exist?("/usr/share/applications/werb-sample.desktop")
+        abort "The installed app did not show a page." unless shows_page?("/opt/werb-sample/werb-sample")
+        sh "sudo", "apt-get", "remove", "-y", "werb-sample"
+        abort "Removing the package left the app behind." if File.exist?("/opt/werb-sample/werb-sample")
+      when /mingw|mswin/
+        setup = Dir["dist/*-setup.exe"].first or abort "No setup program was made."
+        home = "#{ENV["LOCALAPPDATA"]}/Programs/Werb Sample".tr("\\", "/")
+        app = "#{home}/Werb Sample.exe"
+        shortcut = "#{ENV["APPDATA"]}/Microsoft/Windows/Start Menu/Programs/Werb Sample.lnk".tr("\\", "/")
+        key = 'HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Werb Sample'
+        system([setup.tr("/", "\\")] * 2, "--silent")
+        puts Dir.children(home).sort.inspect if File.directory?(home)
+        abort "Setup did not install the app." unless File.exist?(app) && File.exist?("#{home}/WebView2Loader.dll") && File.exist?("#{home}/desktop.conf")
+        abort "Setup did not add a Start Menu shortcut." unless File.exist?(shortcut)
+        abort "Setup did not register the app." unless system("reg", "query", key, "/v", "UninstallString")
+        abort "The installed app did not show a page." unless shows_page?(app.tr("/", "\\"))
+        system(app.tr("/", "\\"), "--uninstall", "--silent")
+        sleep 8
+        abort "Uninstalling left the app behind." if File.exist?(app) || File.directory?(home)
+        abort "Uninstalling left the shortcut behind." if File.exist?(shortcut)
+        abort "Uninstalling left the registration behind." if system("reg", "query", key, out: File::NULL, err: File::NULL)
+      end
+    end
+  end
+  puts "Packages: OK"
 end

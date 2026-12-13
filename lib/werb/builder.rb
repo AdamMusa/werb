@@ -2,19 +2,38 @@ require "fileutils"
 require "tmpdir"
 require "open3"
 require_relative "archive"
+require_relative "setup"
 
 module Werb
   # Assembles the installable app: the shell, the settings and the icon.
   # Nothing of the Rails app itself is included; it stays on the server.
   class Builder
-    def initialize(config, output:, platform: Werb.platform)
-      @config, @output, @platform = config, File.expand_path(output), platform
+    # The package kinds each system can be built as; the first is the default.
+    FORMATS = { "macos" => %w[dmg zip], "windows" => %w[setup zip], "linux" => %w[deb rpm tar zip] }.freeze
+
+    def self.formats_for(platform) = FORMATS.fetch(platform.split("-").first)
+
+    # `build` assembles the app itself under output/<platform>/. `dist` also
+    # wraps it for handing out, as any of FORMATS for this platform (none
+    # named means the default), under dist/.
+    def initialize(config, output: "build", dist: "dist", platform: Werb.platform, formats: nil)
+      @config, @platform = config, platform
+      @output, @dist = File.join(File.expand_path(output), platform), File.expand_path(dist)
+      @formats = formats.nil? ? [] : (formats.empty? ? [default_format] : formats)
+      FileUtils.mkdir_p(@dist) unless @formats.empty?
+      unknown = @formats - Builder.formats_for(platform)
+      raise Error, "#{platform} cannot be built as #{unknown.join(", ")} (it can be: #{Builder.formats_for(platform).join(", ")})." unless unknown.empty?
+    end
+
+    # A .dmg can only be made on a Mac, so elsewhere a macOS app is zipped.
+    def default_format
+      return "zip" if @platform.start_with?("macos") && !mac_host?
+
+      Builder.formats_for(@platform).first
     end
 
     def build
-      raise Error, "Set app.url in #{CONFIG_PATH} to your app's address (for example https://app.example.com)." if @config.url.to_s.empty?
-      raise Error, "app.url must start with https:// or http://." unless @config.url.match?(%r{\Ahttps?://})
-
+      @config.validate!
       case @platform
       when /\Amacos/   then build_macos
       when /\Awindows/ then build_windows
@@ -29,6 +48,7 @@ module Werb
       shell = Werb.shell(@platform)
       app = File.join(@output, "#{@config.name}.app")
       FileUtils.rm_rf(app)
+      FileUtils.mkdir_p(@output)
       macos, resources = File.join(app, "Contents/MacOS"), File.join(app, "Contents/Resources")
       FileUtils.mkdir_p([macos, resources])
 
@@ -40,22 +60,40 @@ module Werb
       has_icon = write_icns(File.join(resources, "AppIcon.icns"))
       File.write(File.join(app, "Contents/Info.plist"), info_plist(executable, has_icon))
 
-      archive = "#{app.delete_suffix(".app")}-#{@platform}.zip"
-      FileUtils.rm_f(archive)
-      if mac_host?
-        # Ad-hoc signature so macOS will run it on this machine. Distributing it
-        # to other people needs a Developer ID signature and notarization.
-        run("codesign", "--force", "--deep", "--sign", "-", app)
-        run("ditto", "-c", "-k", "--keepParent", app, archive)
-      else
-        Archive.zip(app, archive)
+      # Ad-hoc signature so macOS will run it on this machine. Distributing it
+      # to other people needs a Developer ID signature and notarization.
+      run("codesign", "--force", "--deep", "--sign", "-", app) if mac_host?
+
+      base = "#{File.join(@dist, @config.name)}-#{@config.version}-#{@platform}"
+      result = { app: app }
+      @formats.each do |format|
+        FileUtils.rm_f("#{base}.#{format}")
+        case format
+        when "dmg" then result[:dmg] = disk_image(app, "#{base}.dmg")
+        when "zip"
+          mac_host? ? run("ditto", "-c", "-k", "--keepParent", app, "#{base}.zip") : Archive.zip(app, "#{base}.zip")
+          result[:zip] = "#{base}.zip"
+        end
       end
-      { app: app, archive: archive }
+      result
+    end
+
+    # The usual macOS download: a disk image showing the app beside a
+    # shortcut to Applications, to drag one onto the other.
+    def disk_image(app, destination)
+      raise Error, "A .dmg can only be made on a Mac. Use --zip here." unless mac_host?
+
+      Dir.mktmpdir do |dir|
+        FileUtils.cp_r(app, dir, preserve: true)
+        File.symlink("/Applications", File.join(dir, "Applications"))
+        run("hdiutil", "create", "-volname", @config.name, "-srcfolder", dir, "-fs", "HFS+", "-format", "UDZO", "-imagekey", "zlib-level=9", "-ov", destination)
+      end
+      destination
     end
 
     # Windows: a folder holding the program, its settings and its icon.
     def build_windows
-      folder = fresh_folder("#{@config.name}-#{@platform}")
+      folder = fresh_folder(@config.name)
       shell = Werb.shell(@platform)
       FileUtils.cp(shell, File.join(folder, "#{@config.name}.exe"))
       # The WebView2 loader travels with the shell when it was not linked in.
@@ -65,13 +103,21 @@ module Werb
         File.binwrite(File.join(folder, "icon.ico"), ico)
       end
       File.write(File.join(folder, "desktop.conf"), Werb.conf(settings))
-      { app: folder, archive: Archive.zip(folder, "#{folder}.zip") }
+      base = "#{File.join(@dist, @config.name)}-#{@config.version}-#{@platform}"
+      result = { app: folder }
+      @formats.each do |format|
+        case format
+        when "zip"   then result[:zip] = Archive.zip(folder, "#{base}.zip")
+        when "setup" then result[:setup] = Setup.write(folder, "#{base}-setup.exe", @config)
+        end
+      end
+      result
     end
 
     # Linux: a folder holding the program, its settings, its icon and a launcher entry.
     def build_linux
-      folder = fresh_folder("#{@config.name}-#{@platform}")
-      executable = @config.name.downcase.gsub(/[^a-z0-9]+/, "-").gsub(/\A-|-\z/, "")
+      folder = fresh_folder(@config.slug)
+      executable = @config.slug
       FileUtils.cp(Werb.shell(@platform), File.join(folder, executable))
       FileUtils.chmod(0o755, File.join(folder, executable))
       settings = packaged_settings(folder)
@@ -83,14 +129,67 @@ module Werb
         Exec=#{executable}
         Icon=#{settings["icon"] ? File.basename(settings["icon"], ".*") : executable}
         Terminal=false
-        Categories=Utility;
+        Categories=#{@config.categories.join(";")};
       ENTRY
-      { app: folder, archive: Archive.tar_gz(folder, "#{folder}.tar.gz") }
+      base = "#{File.join(@dist, @config.slug)}-#{@config.version}-#{@platform}"
+      result = { app: folder }
+      @formats.each do |format|
+        case format
+        when "deb" then result[:deb] = debian_package(folder, executable, settings)
+        when "rpm" then result[:rpm] = rpm_package(folder, executable, settings)
+        when "tar" then result[:tar] = Archive.tar_gz(folder, "#{base}.tar.gz")
+        when "zip" then result[:zip] = Archive.zip(folder, "#{base}.zip")
+        end
+      end
+      result
+    end
+
+    # What a Linux package installs, as [absolute path, mode, contents]: the
+    # app under /opt, with an entry and an icon for the applications menu.
+    def linux_files(folder, executable, settings)
+      home = "/opt/#{executable}"
+      files = [executable, "desktop.conf", settings["icon"], settings.dig("splash", "html")].compact.uniq.map do |name|
+        [File.join(home, name), name == executable ? 0o755 : 0o644, File.binread(File.join(folder, name))]
+      end
+      icon = settings["icon"] && File.extname(settings["icon"])
+      files << ["/usr/share/pixmaps/#{executable}#{icon}", 0o644, File.binread(File.join(folder, settings["icon"]))] if icon
+      files << ["/usr/share/applications/#{executable}.desktop", 0o644, <<~ENTRY]
+        [Desktop Entry]
+        Type=Application
+        Name=#{@config.name}
+        Comment=#{@config.description}
+        Exec=#{home}/#{executable}
+        Icon=#{icon ? executable : "application-x-executable"}
+        Terminal=false
+        Categories=#{@config.categories.join(";")};
+      ENTRY
+      files
+    end
+
+    # A .deb for Debian and Ubuntu, written here in Ruby.
+    def debian_package(folder, executable, settings)
+      architecture = @platform.end_with?("arm64") ? "arm64" : "amd64"
+      files = linux_files(folder, executable, settings)
+      control = <<~CONTROL
+        Package: #{executable}
+        Version: #{@config.version}
+        Section: utils
+        Priority: optional
+        Architecture: #{architecture}
+        Maintainer: #{@config.maintainer}
+        Installed-Size: #{(files.sum { _3.bytesize } / 1024.0).ceil}
+        Depends: libgtk-3-0, libwebkit2gtk-4.1-0
+        #{"Homepage: #{@config.homepage}\n" if @config.homepage}Description: #{@config.description.lines.first.to_s.strip}
+      CONTROL
+      Archive.deb(File.join(@dist, "#{executable}_#{@config.version}_#{architecture}.deb"), control: control, files: files)
     end
 
     # An .ico can hold at most 256 pixels. A larger icon is scaled down where
     # this machine has a tool for it (macOS); elsewhere the .ico is left out.
     def windows_icon
+      own = @config.icon_for("windows")
+      return File.binread(own) if own
+
       icon = @config.icon_path
       return nil unless icon && File.extname(icon).casecmp?(".png")
 
@@ -106,10 +205,56 @@ module Werb
       Archive.ico(png)
     end
 
+    # An .rpm for Fedora, RHEL and openSUSE. Unlike the other packages this
+    # one needs a tool: rpmbuild.
+    def rpm_package(folder, executable, settings)
+      rpmbuild = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).map { File.join(_1, "rpmbuild") }.find { File.executable?(_1) }
+      raise Error, "An .rpm needs rpmbuild. Install it (Debian/Ubuntu: apt install rpm · Fedora: dnf install rpm-build · macOS: brew install rpm), or use --deb or --tar." unless rpmbuild
+
+      architecture = @platform.end_with?("arm64") ? "aarch64" : "x86_64"
+      files = linux_files(folder, executable, settings)
+      Dir.mktmpdir do |dir|
+        stage = File.join(dir, "stage")
+        files.each do |path, mode, body|
+          FileUtils.mkdir_p(File.dirname(stage + path))
+          File.binwrite(stage + path, body)
+          File.chmod(mode, stage + path)
+        end
+        spec = File.join(dir, "#{executable}.spec")
+        File.write(spec, <<~SPEC)
+          %global debug_package %{nil}
+          %global __os_install_post %{nil}
+          %global _build_id_links none
+          Name: #{executable}
+          Version: #{@config.version}
+          Release: 1
+          Summary: #{@config.description.gsub("%", "%%")}
+          License: #{@config.license.gsub("%", "%%")}
+          #{"URL: #{@config.homepage}\n" if @config.homepage}BuildArch: #{architecture}
+          AutoReqProv: no
+          Requires: gtk3, webkit2gtk4.1
+
+          %description
+          #{@config.description.gsub("%", "%%")}
+
+          %install
+          cp -a "#{stage}/." "%{buildroot}/"
+
+          %files
+          #{files.map { |path, mode, _| "%attr(#{mode.to_s(8)}, root, root) \"#{path}\"" }.join("\n")}
+          %dir /opt/#{executable}
+        SPEC
+        run(rpmbuild, "-bb", "--target", architecture, "--define", "_topdir #{dir}/rpmbuild", "--define", "_rpmdir #{dir}/out", spec)
+        built = Dir[File.join(dir, "out", "**", "*.rpm")].first or raise Error, "rpmbuild did not produce an .rpm."
+        destination = File.join(@dist, File.basename(built))
+        FileUtils.mv(built, destination)
+        destination
+      end
+    end
+
     def fresh_folder(name)
       folder = File.join(@output, name)
       FileUtils.rm_rf(folder)
-      FileUtils.rm_f(["#{folder}.zip", "#{folder}.tar.gz"])
       FileUtils.mkdir_p(folder)
       folder
     end
@@ -118,8 +263,9 @@ module Werb
 
     # The settings as the shell reads them from inside the app, with files copied alongside.
     def packaged_settings(resources)
-      settings = @config.data.merge("name" => @config.name, "url" => @config.url)
-      if (icon = @config.icon_path)
+      settings = @config.shell_data.merge("url" => @config.url)
+      own = @platform.start_with?("linux") && @config.icon_for("linux")
+      if (icon = own || @config.icon_path)
         FileUtils.cp(icon, File.join(resources, "icon#{File.extname(icon)}"))
         settings["icon"] = "icon#{File.extname(icon)}"
       else
@@ -133,6 +279,11 @@ module Werb
     end
 
     def write_icns(destination)
+      if (own = @config.icon_for("macos"))
+        FileUtils.cp(own, destination)
+        return true
+      end
+
       icon = @config.icon_path
       return false unless icon && File.extname(icon).casecmp?(".png")
 
@@ -166,6 +317,7 @@ module Werb
         "CFBundlePackageType" => "APPL", "LSMinimumSystemVersion" => "11.0",
         "LSApplicationCategoryType" => "public.app-category.productivity"
       }
+      entries["NSHumanReadableCopyright"] = @config.copyright if @config.copyright
       entries["CFBundleIconFile"] = "AppIcon" if has_icon
       strings = entries.map { |key, value| "  <key>#{key}</key><string>#{escape(value)}</string>" }.join("\n")
       <<~PLIST

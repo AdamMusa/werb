@@ -48,3 +48,27 @@ jobs:
       - name: Show a page
         if: runner.os != 'Linux'
         run: bundle exec rake "smoke[${{ matrix.shell }}]"
+
+  # The packages `werb dist` makes, each installed the way a user would
+  # (.dmg opened, .deb installed, Setup run) and the installed app started.
+  packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.4"
+          bundler-cache: true
+      - name: Install a virtual display
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+      - name: Package, install and run (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a bundle exec rake packages
+      - name: Package, install and run
+        if: runner.os != 'Linux'
+        run: bundle exec rake packages

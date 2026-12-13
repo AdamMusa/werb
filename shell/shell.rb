@@ -7,7 +7,7 @@
 #   shell                            packaged: read desktop.conf beside the program
 #
 # Settings arrive as `key=value` lines (desktop.conf), written by the gem from
-# the developer's config/desktop.rb:
+# the developer's config/werb.rb:
 #
 #   name=Alkimist
 #   url=https://app.example.com
@@ -19,6 +19,7 @@ if RUBY_PLATFORM.include?("darwin")
   require_relative "desktop_macos"
 elsif RUBY_PLATFORM.include?("mingw")
   require_relative "desktop_windows"
+  require_relative "setup_windows"
 else
   require_relative "desktop_linux"
 end
@@ -106,6 +107,16 @@ resources = File.expand_path("../Resources", File.dirname($0))
 resources = File.dirname(File.expand_path($0)) unless File.exist?(File.join(resources, "desktop.conf"))
 bundled = File.join(resources, "desktop.conf")
 handoff = ENV["WERB_CONFIG"]
+
+if RUBY_PLATFORM.include?("mingw")
+  if target == "--uninstall"
+    Setup.uninstall(Identity.new(resources, bundled, "App").name, ARGV[1] == "--silent")
+    exit 0
+  elsif !File.exist?(bundled) && (target.nil? || target == "--silent") && Setup.packed?
+    Setup.install(target == "--silent")
+    exit 0
+  end
+end
 
 if target.nil? && File.exist?(bundled)
   identity = Identity.new(resources, bundled, "Rails")

@@ -2,6 +2,7 @@ require "minitest/autorun"
 require "tmpdir"
 require "fileutils"
 require "zlib"
+require "stringio"
 require "rubygems/package"
 require "werb"
 require "werb/builder"
@@ -19,7 +20,7 @@ class WerbTest < Minitest::Test
       File.write("#{dir}/config/application.rb", "module BlueWhale\nend\n")
       File.binwrite("#{dir}/public/icon.png", PNG)
       if config
-        File.write("#{dir}/config/desktop.rb", <<~RUBY)
+        File.write("#{dir}/config/werb.rb", <<~RUBY)
           Werb.configure do |app|
             app.url = "https://app.example.com"
             app.icon = "public/icon.png"
@@ -75,44 +76,190 @@ class WerbTest < Minitest::Test
 
   def test_build_needs_an_address
     in_app do |dir|
-      File.write("config/desktop.rb", "Werb.configure { |app| app.name = 'X' }\n")
-      error = assert_raises(Werb::Error) { Werb::Builder.new(Werb::Config.load(dir), output: "dist", platform: "linux-x86_64").build }
+      File.write("config/werb.rb", "Werb.configure { |app| app.name = 'X' }\n")
+      error = assert_raises(Werb::Error) { builder(dir, "linux-x86_64").build }
       assert_match(/app\.url/, error.message)
     end
   end
 
-  def test_builds_windows_app
-    skip "no Windows shell in this copy" unless Werb.available_platforms.include?("windows-x86_64")
+  def builder(dir, platform, formats = nil)
+    Werb::Builder.new(Werb::Config.load(dir), platform: platform, formats: formats)
+  end
+
+  def test_build_assembles_the_app_without_packaging_it
     in_app do |dir|
-      result = Werb::Builder.new(Werb::Config.load(dir), output: "dist", platform: "windows-x86_64").build
-      assert_equal %w[Blue\ Whale.exe WebView2Loader.dll desktop.conf icon.ico icon.png], Dir.children(result[:app]).sort
+      result = builder(dir, "windows-x86_64").build
+      assert_equal [:app], result.keys
+      assert_equal %w[Blue\ Whale.exe WebView2Loader.dll desktop.conf icon.ico icon.png], Dir.children("build/windows-x86_64/Blue Whale").sort
       assert_includes File.read("#{result[:app]}/desktop.conf"), "url=https://app.example.com"
-      assert_equal "PK".b, File.binread(result[:archive], 2)
+      refute File.exist?("dist")
     end
   end
 
-  def test_builds_linux_apps
-    %w[linux-x86_64 linux-arm64].each do |platform|
-      next unless Werb.available_platforms.include?(platform)
-
-      in_app do |dir|
-        result = Werb::Builder.new(Werb::Config.load(dir), output: "dist", platform: platform).build
-        assert_equal %w[blue-whale blue-whale.desktop desktop.conf icon.png], Dir.children(result[:app]).sort
-        assert File.executable?("#{result[:app]}/blue-whale") unless Gem.win_platform?
-        names = Zlib::GzipReader.open(result[:archive]) { |gz| Gem::Package::TarReader.new(gz).map(&:full_name) }
-        assert_includes names, "Blue Whale-#{platform}/blue-whale"
+  def test_windows_setup_program_carries_every_file
+    in_app do |dir|
+      setup = builder(dir, "windows-x86_64", []).build[:setup]
+      assert_equal "dist/Blue Whale-1.0.0-windows-x86_64-setup.exe", setup.delete_prefix("#{File.realpath(dir)}/")
+      bytes = File.binread(setup)
+      list = bytes.byteslice(-4096, 4096).delete("\0").force_encoding("utf-8")
+      assert list.start_with?("WERB-SETUP 1\nname=Blue Whale\nversion=1.0.0\n")
+      files = list.scan(/^file=(.+)\|(\d+)\|(\d+)$/)
+      assert_equal "Blue Whale.exe", files.first[0]
+      assert_equal "0", files.first[1]
+      assert_equal 5, files.size
+      files.each do |name, start, size|
+        assert_equal File.binread("build/windows-x86_64/Blue Whale/#{name}"), bytes.byteslice(start.to_i, size.to_i), name
       end
     end
   end
 
-  def test_builds_macos_app
-    skip "no macOS shell in this copy" unless Werb.available_platforms.include?("macos-arm64")
+  def test_windows_zip
     in_app do |dir|
-      result = Werb::Builder.new(Werb::Config.load(dir), output: "dist", platform: "macos-arm64").build
+      assert_equal "PK".b, File.binread(builder(dir, "windows-x86_64", ["zip"]).build[:zip], 2)
+    end
+  end
+
+  def test_linux_deb_tar_and_zip
+    { "linux-x86_64" => "amd64", "linux-arm64" => "arm64" }.each do |platform, architecture|
+      in_app do |dir|
+        result = builder(dir, platform, %w[deb tar zip]).build
+        assert_equal %w[blue-whale blue-whale.desktop desktop.conf icon.png], Dir.children(result[:app]).sort
+        assert File.executable?("#{result[:app]}/blue-whale") unless Gem.win_platform?
+        names = Zlib::GzipReader.open(result[:tar]) { |gz| Gem::Package::TarReader.new(gz).map(&:full_name) }
+        assert_includes names, "blue-whale/blue-whale"
+        assert_equal "PK".b, File.binread(result[:zip], 2)
+
+        assert_equal "blue-whale_1.0.0_#{architecture}.deb", File.basename(result[:deb])
+        deb = File.binread(result[:deb])
+        assert deb.start_with?("!<arch>\ndebian-binary   ")
+        parts = deb_parts(deb)
+        assert_equal %w[debian-binary control.tar.gz data.tar.gz], parts.keys
+        control = untar(parts["control.tar.gz"])["./control"]
+        assert_includes control, "Package: blue-whale\nVersion: 1.0.0\n"
+        assert_includes control, "Architecture: #{architecture}\n"
+        assert_includes control, "Depends: libgtk-3-0, libwebkit2gtk-4.1-0\n"
+        installed = untar(parts["data.tar.gz"])
+        assert_equal File.binread("#{result[:app]}/blue-whale"), installed["./opt/blue-whale/blue-whale"]
+        assert_includes installed["./usr/share/applications/blue-whale.desktop"], "Exec=/opt/blue-whale/blue-whale"
+        assert installed.key?("./usr/share/pixmaps/blue-whale.png")
+      end
+    end
+  end
+
+  def deb_parts(deb)
+    parts, at = {}, 8
+    while at < deb.bytesize
+      name, size = deb.byteslice(at, 16).strip, deb.byteslice(at + 48, 10).to_i
+      parts[name] = deb.byteslice(at + 60, size)
+      at += 60 + size + (size.odd? ? 1 : 0)
+    end
+    parts
+  end
+
+  def untar(gz)
+    Gem::Package::TarReader.new(Zlib::GzipReader.new(StringIO.new(gz))).to_h { [_1.full_name, _1.read] }
+  end
+
+  def test_macos_app_and_packages
+    in_app do |dir|
+      mac = RbConfig::CONFIG["host_os"].include?("darwin")
+      result = builder(dir, "macos-arm64", mac ? %w[dmg zip] : %w[zip]).build
       assert File.file?("#{result[:app]}/Contents/MacOS/BlueWhale")
       assert_includes File.read("#{result[:app]}/Contents/Info.plist"), "com.example.bluewhale"
       assert_includes File.read("#{result[:app]}/Contents/Resources/desktop.conf"), "name=Blue Whale"
-      assert_equal "PK".b, File.binread(result[:archive], 2)
+      assert_equal "PK".b, File.binread(result[:zip], 2)
+      assert_operator File.size(result[:dmg]), :>, 100_000 if mac
+      error = assert_raises(Werb::Error) { builder(dir, "macos-arm64", ["deb"]) }
+      assert_match(/cannot be built as deb/, error.message)
+    end
+  end
+
+  def test_commands
+    in_app do
+      out, = capture_io { Werb::CLI.new.run(%w[dist linux-x86_64 --tarz]) }
+      assert_match(/Packaged Blue Whale 1\.0\.0 for linux-x86_64/, out)
+      assert File.exist?("dist/blue-whale-1.0.0-linux-x86_64.tar.gz")
+      out, = capture_io { Werb::CLI.new.run(%w[build windows]) }
+      assert_match(/Built Blue Whale/, out)
+      assert_raises(Werb::Error) { Werb::CLI.new.run(%w[build linux --deb]) }
+      assert_raises(Werb::Error) { Werb::CLI.new.run(%w[dist linux --dmg]) }
+    end
+  end
+
+  def configure(dir, body)
+    File.write("#{dir}/config/werb.rb", "Werb.configure do |app|\n  app.url = \"https://app.example.com\"\n#{body}\nend\n")
+    Werb::Config.load(dir)
+  end
+
+  def test_mistakes_in_the_config_are_named
+    in_app do |dir|
+      { 'app.version = "2"' => /app\.version must be three numbers/,
+        'app.identifier = "bluewhale"' => /app\.identifier must look like/,
+        'app.url = "app.example.com"' => /app\.url must start with/,
+        'app.homepage = "example.com"' => /app\.homepage must start with/,
+        'app.icon = "public/missing.png"' => /app\.icon was not found/,
+        'app.icon = "config/application.rb"' => /app\.icon must be a PNG/,
+        'app.icon windows: "public/icon.png"' => /app\.icon windows: must be a \.ico/,
+        'app.icon amiga: "public/icon.png"' => /does not know the system/,
+        'app.categories "Not A Category"' => /app\.categories must be plain names/,
+        "app.description = \"two\\nlines\"" => /app\.description must be one line/ }.each do |line, message|
+        error = assert_raises(Werb::Error, line) { configure(dir, "  #{line}").validate! }
+        assert_match(message, error.message)
+        assert_match(%r{\Aconfig/werb\.rb: }, error.message)
+      end
+    end
+  end
+
+  def test_package_details_and_own_icons
+    in_app do |dir|
+      File.binwrite("public/own.ico", "\0\0\1\0own".b)
+      File.binwrite("public/own.icns", "icnsown".b)
+      config = configure(dir, <<~RUBY)
+        app.publisher = "Whale Ltd"
+        app.email = "sea@example.com"
+        app.license = "MIT"
+        app.homepage = "https://whale.example.com"
+        app.categories "Office", "Network"
+        app.icon = "public/icon.png"
+        app.icon windows: "public/own.ico", macos: "public/own.icns"
+      RUBY
+      assert_equal "Whale Ltd <sea@example.com>", config.maintainer
+      windows = Werb::Builder.new(config, platform: "windows-x86_64", formats: []).build
+      assert_equal "\0\0\1\0own".b, File.binread("#{windows[:app]}/icon.ico")
+      assert_includes File.binread(windows[:setup]).byteslice(-4096, 4096), "publisher=Whale Ltd\n"
+      mac = Werb::Builder.new(config, platform: "macos-arm64").build
+      assert_equal "icnsown".b, File.binread("#{mac[:app]}/Contents/Resources/AppIcon.icns")
+      linux = Werb::Builder.new(config, platform: "linux-x86_64", formats: ["deb"]).build
+      assert_includes File.read("#{linux[:app]}/blue-whale.desktop"), "Categories=Office;Network;"
+      control = untar(deb_parts(File.binread(linux[:deb]))["control.tar.gz"])["./control"]
+      assert_includes control, "Maintainer: Whale Ltd <sea@example.com>\n"
+      assert_includes control, "Homepage: https://whale.example.com\n"
+      # The shell is not told what it has no use for.
+      refute_includes File.read("#{linux[:app]}/desktop.conf"), "Whale Ltd"
+    end
+  end
+
+  def test_the_same_input_gives_the_same_packages
+    in_app do |dir|
+      first = builder(dir, "linux-x86_64", %w[deb tar zip]).build.slice(:deb, :tar, :zip).transform_values { File.binread(_1) }
+      sleep 2.1
+      FileUtils.touch(Dir["#{dir}/**/*"])
+      again = builder(dir, "linux-x86_64", %w[deb tar zip]).build.slice(:deb, :tar, :zip).transform_values { File.binread(_1) }
+      assert_equal first.keys, again.keys
+      first.each_key { |kind| assert first[kind] == again[kind], "#{kind} differs between two builds" }
+    end
+  end
+
+  def test_rpm
+    in_app do |dir|
+      unless ENV["PATH"].split(File::PATH_SEPARATOR).any? { File.executable?(File.join(_1, "rpmbuild")) }
+        error = assert_raises(Werb::Error) { builder(dir, "linux-x86_64", ["rpm"]).build }
+        assert_match(/needs rpmbuild/, error.message)
+        return
+      end
+      rpm = builder(dir, "linux-x86_64", ["rpm"]).build[:rpm]
+      assert_equal "blue-whale-1.0.0-1.x86_64.rpm", File.basename(rpm)
+      assert_equal "\xED\xAB\xEE\xDB".b, File.binread(rpm, 4)
     end
   end
 
@@ -130,7 +277,7 @@ class WerbTest < Minitest::Test
   def test_every_source_file_is_ruby
     other = Dir.chdir(ROOT) { Dir.glob("{lib,exe,shell,test}/**/*.{c,h,m,mm,cc,cpp,rs,go,js,ts,sh,swift,zig}") }
     assert_empty other
-    assert_equal %w[desktop_core.rb desktop_linux.rb desktop_macos.rb desktop_windows.rb shell.rb], Dir.children("#{ROOT}/shell").sort
+    assert_equal %w[desktop_core.rb desktop_linux.rb desktop_macos.rb desktop_windows.rb setup_windows.rb shell.rb], Dir.children("#{ROOT}/shell").sort
     Dir["#{ROOT}/{lib,shell,test}/**/*.rb"].each do |file|
       assert system(RbConfig.ruby, "-c", file, out: File::NULL, err: File::NULL), "#{file} is not valid Ruby"
     end

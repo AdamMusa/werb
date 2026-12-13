@@ -5,7 +5,7 @@ require_relative "werb/version"
 module Werb
   class Error < StandardError; end
 
-  CONFIG_PATH = "config/desktop.rb"
+  CONFIG_PATH = "config/werb.rb"
   ROOT = File.expand_path("..", __dir__)
 
   # "macos-arm64", "linux-x86_64", "windows-x86_64", ...
@@ -59,7 +59,7 @@ module Werb
     end.uniq
   end
 
-  # What config/desktop.rb sets:
+  # What config/werb.rb sets:
   #
   #   Werb.configure do |app|
   #     app.name = "Alkimist"
@@ -67,10 +67,28 @@ module Werb
   #     app.window width: 1200, height: 800
   #   end
   class Settings
-    attr_accessor :name, :url, :identifier, :version, :icon
+    attr_accessor :name, :url, :identifier, :version,
+                  :description, :publisher, :email, :license, :homepage, :copyright
+    attr_writer :icon
+    alias author= publisher=
 
     def initialize
-      @window, @splash = {}, {}
+      @window, @splash, @icons, @categories = {}, {}, {}, nil
+    end
+
+    # app.icon = "public/icon.png"          one PNG, converted for every system
+    # app.icon macos: "art/app.icns", windows: "art/app.ico", linux: "art/app.png"
+    #                                       your own file for a system, used as it is
+    def icon(path = nil, **systems)
+      @icon = path if path
+      @icons.merge!(systems.transform_keys(&:to_s))
+      @icon
+    end
+
+    # app.categories "Office", "Network"    sections of the Linux applications menu
+    def categories(*names) = @categories = names.flatten.map(&:to_s)
+    def category=(name)
+      @categories = [name.to_s]
     end
 
     # app.window width: 1200, height: 800
@@ -85,6 +103,8 @@ module Werb
 
     def to_h
       { "name" => name, "url" => url, "identifier" => identifier, "version" => version, "icon" => icon,
+        "description" => description, "publisher" => publisher, "email" => email, "license" => license,
+        "homepage" => homepage, "categories" => @categories, "copyright" => copyright, "icons" => @icons,
         "window" => @window, "splash" => @splash }.reject { |_, value| value.nil? || value == {} }
     end
   end
@@ -109,7 +129,7 @@ module Werb
     @settings
   end
 
-  # Settings from config/desktop.rb, with a default for everything but the address.
+  # Settings from config/werb.rb, with a default for everything but the address.
   # The file is plain Ruby, so it can read ENV or branch as it likes; it is run
   # by itself, without booting Rails.
   class Config
@@ -135,13 +155,64 @@ module Werb
       @root, @data = root, data
     end
 
+    # What the shell needs once it runs; the rest only describes the package.
+    SHELL_KEYS = %w[name url icon window splash].freeze
+
     # The settings in the form the native shell reads.
-    def to_conf = Werb.conf(data.merge("name" => name))
+    def to_conf = Werb.conf(shell_data)
+    def shell_data = data.slice(*SHELL_KEYS).merge("name" => name)
+
+    def description = data["description"] || "#{name} desktop app"
+    def homepage    = data["homepage"]
+    def categories  = data["categories"] || ["Utility"]
+    def copyright   = data["copyright"]
+    def license     = data["license"] || "Proprietary"
+    def publisher   = data["publisher"] || name
+    def maintainer  = "#{publisher} <#{data["email"] || "nobody@localhost"}>"
+
+    ICON_KINDS = { "macos" => %w[.icns], "windows" => %w[.ico], "linux" => %w[.png .svg] }.freeze
+
+    # Your own icon file for one system ("macos", "windows", "linux"), if config/werb.rb names one.
+    def icon_for(system)
+      path = (data["icons"] || {})[system]
+      path && File.join(root, path)
+    end
+
+    # Checked before anything is built, so that a mistake in config/werb.rb is
+    # reported in its own words rather than as a broken package.
+    def validate!
+      { "name" => name, "description" => description, "publisher" => publisher, "license" => license }.each do |field, value|
+        problem("app.#{field} must be one line of text") if value.to_s.strip.empty? || value.match?(/[\r\n\0]/) || value.bytesize > 500
+      end
+      problem("app.name must contain letters or numbers") unless name.match?(/[A-Za-z0-9]/)
+      problem("app.url must be set to your app's address (for example https://app.example.com)") if url.to_s.empty?
+      problem("app.url must start with https:// or http://") unless url.match?(%r{\Ahttps?://\S+\z})
+      problem("app.homepage must start with https:// or http://") if homepage && !homepage.match?(%r{\Ahttps?://\S+\z})
+      problem("app.identifier must look like com.example.app") unless identifier.match?(/\A[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+\z/)
+      problem("app.version must be three numbers, such as 1.2.0") unless version.match?(/\A\d+\.\d+\.\d+\z/)
+      problem("app.categories must be plain names such as Utility or Office") if categories.empty? || categories.any? { !_1.match?(/\A[A-Za-z][A-Za-z0-9-]*\z/) }
+      if data["icon"]
+        path = File.join(root, data["icon"])
+        problem("app.icon was not found: #{data["icon"]}") unless File.file?(path)
+        problem("app.icon must be a PNG image") unless File.binread(path, 8) == "\x89PNG\r\n\x1a\n".b
+      end
+      (data["icons"] || {}).each do |system, relative|
+        kinds = ICON_KINDS[system] or problem("app.icon does not know the system #{system.inspect} (use macos, windows, linux)")
+        problem("app.icon #{system}: was not found: #{relative}") unless File.file?(File.join(root, relative))
+        problem("app.icon #{system}: must be a #{kinds.join(" or ")} file") unless kinds.include?(File.extname(relative).downcase)
+      end
+      self
+    end
+
+    def problem(message) = raise(Error, "#{CONFIG_PATH}: #{message}.")
+    # "Blue Whale" → "blue-whale": the program and package name on Linux.
+    def slug = name.downcase.gsub(/[^a-z0-9]+/, "-").gsub(/\A-|-\z/, "").then { _1.size < 2 ? "app-#{_1}" : _1 }
 
     def name       = data["name"] || Config.guess_name(root)
     def url        = data["url"]
     def version    = data["version"] || "1.0.0"
     def identifier = data["identifier"] || "com.example.#{name.downcase.gsub(/[^a-z0-9]+/, "")}"
+    # The one PNG every system's icon is made from.
     def icon_path  = Config.existing(root, data["icon"], "public/icon.png", "public/apple-touch-icon.png")
     def splash_html_path = data["splash"].is_a?(Hash) ? Config.existing(root, data["splash"]["html"]) : nil
 
