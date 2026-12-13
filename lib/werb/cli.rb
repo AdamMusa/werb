@@ -14,6 +14,7 @@ module Werb
         werb preview                              open the address from werb.rb in a desktop window
         werb build [macos] [windows] [linux]      assemble the app into build/ (default: this system)
         werb dist  [macos] [windows] [linux]      package it for handing out, into dist/
+        werb configure                            check that this computer is ready to build and package
 
       Packages made by `werb dist` (the first of each line is the default):
 
@@ -39,6 +40,7 @@ module Werb
       when "preview" then open_window(Config.load.url.to_s.then { _1.empty? ? raise(Error, "Set app.url in #{CONFIG_PATH} first.") : _1 })
       when "build"   then build(argv, package: false)
       when "dist"    then build(argv, package: true)
+      when "configure" then configure(argv)
       when "version", "--version" then puts VERSION
       else puts HELP
       end
@@ -209,6 +211,91 @@ module Werb
 
     # Starts the shell on a folder (embedded) or an address (hosted).
     def open_window(target, *rest) = exec(settings_handoff, Werb.shell, target, *rest)
+
+    # `werb configure`: is this computer ready to build and package? Nothing is
+    # installed or downloaded unless --spinel asks for it.
+    def configure(argv)
+      spinel = false
+      OptionParser.new { |parser| parser.on("--spinel", "download Spinel and compile the runtime for this computer") { spinel = true } }.parse!(argv)
+      compile_runtime if spinel
+
+      puts "werb #{VERSION} on #{Werb.platform}", "", "Runtimes (the compiled program inside every app):"
+      PLATFORMS.each do |platform|
+        path = Werb.shell_path(platform)
+        source = path.start_with?(Werb.shells_dir) ? "shipped with the gem" : "compiled on this computer"
+        puts format("  %-16s %s", platform, File.file?(path) ? "ready — #{source}, #{(File.size(path) / 1024.0).round} KB" : "not available")
+      end
+      puts "", "Packages `werb dist` can make here:"
+      host_mac = Werb.platform.start_with?("macos")
+      { "macOS   .dmg" => host_mac ? tool("hdiutil") : "needs a Mac (elsewhere a macOS app is zipped)",
+        "macOS   signing" => host_mac ? tool("codesign") : "needs a Mac",
+        "Windows setup" => "ready — made by werb itself",
+        "Linux   .deb" => "ready — made by werb itself",
+        "Linux   .rpm" => tool("rpmbuild", "install rpm (apt install rpm · dnf install rpm-build · brew install rpm)"),
+        "any     .zip .tar.gz" => "ready — made by werb itself" }.each { |name, state| puts format("  %-22s %s", name, state) }
+      puts "", "Settings:"
+      if (path = Werb.config_path)
+        config = Config.load
+        problem = begin
+          config.validate!
+          nil
+        rescue Error => e
+          e.message
+        end
+        puts "  #{path}  #{problem ? "needs attention — #{problem}" : "ready — #{config.name} #{config.version}"}"
+      else
+        puts "  no werb.rb here — run `werb init` in your app, or `werb new my_app`"
+      end
+      ready = File.file?(Werb.shell_path(Werb.platform))
+      puts "", ready ? "This computer is ready: `werb dev`, `werb build`, `werb dist`." : "There is no runtime for #{Werb.platform} yet. `werb configure --spinel` compiles one here."
+      exit 1 unless ready
+    end
+
+    def tool(name, hint = "not found")
+      found = ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).any? { File.executable?(File.join(_1, name)) }
+      found ? "ready — uses #{name}" : "not available — #{hint}"
+    end
+
+    # Fetches Spinel at the revision the runtime is written against, builds it,
+    # and compiles the runtime (shell/*.rb) for this computer. Everything stays
+    # under ~/.werb. Only needed where the gem ships no runtime, or to work on
+    # the runtime itself.
+    def compile_runtime
+      raise Error, "Compiling the runtime on Windows is not automated yet; the gem ships a Windows runtime." if Gem.win_platform?
+
+      spinel = ENV["WERB_SPINEL"]
+      unless spinel
+        %w[git make cc].each { |name| raise Error, "Compiling the runtime needs #{name} (on macOS: xcode-select --install; on Debian/Ubuntu: apt install build-essential git)." unless tool(name).start_with?("ready") }
+        folder = File.join(Werb.home, "spinel")
+        unless File.directory?(File.join(folder, ".git"))
+          FileUtils.mkdir_p(Werb.home)
+          run_step "Downloading Spinel", "git", "clone", "--quiet", "https://github.com/matz/spinel.git", folder
+        end
+        run_step "Selecting the Spinel revision werb is written against", "git", "-C", folder, "checkout", "--quiet", SPINEL_REVISION
+        run_step "Building Spinel (a few minutes)", "make", "-C", folder, "deps"
+        # Spinel's optional packages do not all build everywhere and are not needed.
+        system("make", "-C", folder, "-k", "-j4", out: File::NULL, err: File::NULL)
+        spinel = File.join(folder, "spinel")
+        raise Error, "Spinel did not build. Run `make -C #{folder}` to see why." unless File.executable?(spinel)
+      end
+      if Werb.platform.start_with?("linux") && !system("pkg-config", "--exists", "gtk+-3.0", "webkit2gtk-4.1", err: File::NULL)
+        raise Error, "Compiling the Linux runtime needs the GTK and WebKitGTK headers (Debian/Ubuntu: apt install pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev)."
+      end
+      output = File.join(Werb.home, "shells", Werb.platform, "werb")
+      FileUtils.mkdir_p(File.dirname(output))
+      compiler = ENV["SPINEL_CC"] ? ["--cc=#{ENV["SPINEL_CC"]}"] : []
+      run_step "Compiling the runtime for #{Werb.platform}", spinel, File.join(Werb::ROOT, "shell", "shell.rb"), "-O", "z", "--gc=none", *compiler, "-o", "#{output}.new"
+      system("strip", "#{output}.new")
+      File.rename("#{output}.new", output)
+      puts "Runtime compiled: #{output}", ""
+    end
+
+    def run_step(title, *command)
+      puts "#{title}…"
+      require "open3"
+      output, status = Open3.capture2e(*command)
+      raise Error, "#{title} failed:\n#{output.lines.last(15).join}" unless status.success?
+    end
 
     # `werb build linux` assembles the app; `werb dist linux --deb` also packages it.
     def build(argv, package:)

@@ -129,11 +129,38 @@ The harness is [benchmarks/harness.rb](benchmarks/harness.rb).
 | `werb init` | Add werb to the app in this folder. Detects Rails, Sinatra and Rack. Options: `--url`, `--name`, `--force`. |
 | `werb dev` | Start the app on this computer and open it in a desktop window. |
 | `werb preview` | Open the deployed address (`app.url`) in a desktop window, without building. |
+| `werb configure` | Check that this computer is ready: runtimes, packaging tools, your settings. |
 | `werb build [SYSTEMS]` | Assemble the app into `build/`. |
 | `werb dist [SYSTEMS] [PACKAGES]` | Build, then package for distribution into `dist/`. |
 
 `SYSTEMS` is any of `macos`, `windows`, `linux`, or `all`; none means the system
 you are on. A processor can be named too: `linux-arm64`, `macos-x86_64`.
+
+### `werb configure`
+
+You never install Spinel or a compiler to use werb: the runtimes are compiled
+ahead of time and ship inside the gem. `werb configure` shows what this
+computer can do, and changes nothing:
+
+```text
+Runtimes (the compiled program inside every app):
+  macos-arm64      ready — shipped with the gem, 456 KB
+  windows-x86_64   ready — shipped with the gem, 457 KB
+  linux-x86_64     ready — shipped with the gem, 522 KB
+  …
+Packages `werb dist` can make here:
+  macOS   .dmg           ready — uses hdiutil
+  Windows setup          ready — made by werb itself
+  Linux   .deb           ready — made by werb itself
+  Linux   .rpm           not available — install rpm
+Settings:
+  config/werb.rb  ready — My App 1.0.0
+```
+
+For a system the gem has no runtime for, or to work on the runtime itself,
+`werb configure --spinel` does the whole job: it downloads Spinel at the
+revision werb is written against, builds it, and compiles the runtime for this
+computer, all under `~/.werb`. It needs `git`, `make` and a C compiler.
 
 ## Configuration
 
