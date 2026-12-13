@@ -102,6 +102,7 @@ $waiting_kind = ""
 $waiting_alert = nil
 $download_file = nil
 $pull_to_refresh = false
+$refreshing = nil
 
 # Declares that a class made here answers what iOS asks of, say, a UISceneDelegate.
 def conforms(made_class, protocol)
@@ -166,6 +167,10 @@ def scene_connected(delegate, command, scene, session, options)
   pin($webview, guide, "trailingAnchor")
 
   unless $splash_html.empty?
+    # Until its first page is up the app's own web view is see-through too:
+    # an empty web view is a white sheet, which would flash in dark mode.
+    ObjC.msg_l($webview, selector("setOpaque:"), 0)
+    ObjC.msg_p($webview, selector("setBackgroundColor:"), ObjC.msg(objc_class("UIColor"), selector("clearColor")))
     # The splash is a web view of its own, laid over the app's until the first
     # page is up: the app loads behind it meanwhile, and the splash is never a
     # page one can swipe back to.
@@ -212,6 +217,9 @@ end
 def remove_splash
   return if $splash_view == nil
 
+  # A page that sets no background of its own expects white behind it.
+  ObjC.msg_l($webview, selector("setOpaque:"), 1)
+  ObjC.msg_p($webview, selector("setBackgroundColor:"), ObjC.msg(objc_class("UIColor"), selector("whiteColor")))
   ObjC.msg($splash_view, selector("removeFromSuperview"))
   # Let go of it, so that iOS ends the process that drew it.
   ObjC.msg($splash_view, selector("release"))
@@ -229,6 +237,10 @@ def page_finished(delegate, command, webview, navigation)
 
   url = ruby_string(ObjC.msg(ObjC.msg(webview, selector("URL")), selector("absoluteString")))
   remove_splash
+  if $refreshing != nil
+    ObjC.msg($refreshing, selector("endRefreshing"))
+    $refreshing = nil
+  end
   page_loaded(url)
 end
 
@@ -410,9 +422,10 @@ def media_asked(delegate, command, webview, origin, frame, kind, handler)
 end
 
 # Pulled down from the top of the page (app.mobile pull_to_refresh: true): load it again.
+# (The spinner is put away when the page has finished: see page_finished.)
 def refresh_pulled(delegate, command, control)
+  $refreshing = control
   ObjC.msg($webview, selector("reload"))
-  ObjC.msg(control, selector("endRefreshing"))
 end
 
 # 0 = chosen by iOS from light or dark mode, 1 = light text, 3 = dark text.
