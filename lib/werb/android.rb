@@ -5,6 +5,7 @@ require "openssl"
 require "zlib"
 require "digest"
 require_relative "archive"
+require_relative "art"
 
 module Werb
   # Assembles the Android app, an .apk, in plain Ruby: no Android SDK, no
@@ -23,14 +24,23 @@ module Werb
     # Android's numbers for the manifest attributes used (android.R.attr).
     ATTRIBUTES = {
       "theme" => 0x01010000, "label" => 0x01010001, "icon" => 0x01010002, "name" => 0x01010003,
-      "hasCode" => 0x0101000c, "exported" => 0x01010010, "screenOrientation" => 0x0101001e,
+      "drawable" => 0x01010199, "roundIcon" => 0x0101052c,
+      "hasCode" => 0x0101000c, "debuggable" => 0x0101000f, "exported" => 0x01010010, "screenOrientation" => 0x0101001e,
       "configChanges" => 0x0101001f, "value" => 0x01010024, "minSdkVersion" => 0x0101020c,
       "versionCode" => 0x0101021b, "versionName" => 0x0101021c, "targetSdkVersion" => 0x01010270,
       "extractNativeLibs" => 0x010104ea, "usesCleartextTraffic" => 0x010104ec
     }.freeze
-    THEME_DARK = 0x01030129  # @android:style/Theme.DeviceDefault.NoActionBar
-    THEME_LIGHT = 0x0103012c # @android:style/Theme.DeviceDefault.Light.NoActionBar
-    ICON = 0x7f010000        # @mipmap/icon, the one resource of the app
+    THEME_LIGHT = 0x0103012c     # @android:style/Theme.DeviceDefault.Light.NoActionBar
+    THEME_DAY_NIGHT = 0x010302e3 # @android:style/Theme.DeviceDefault.DayNight (Android 10 on): follows dark mode
+    TRANSPARENT = 0x0106000d     # @android:color/transparent
+    # Theme attributes (android.R.attr) of the launch screen.
+    WINDOW_BACKGROUND, WINDOW_NO_TITLE, WINDOW_ACTION_BAR = 0x01010054, 0x01010056, 0x010102cd
+    SPLASH_BACKGROUND, SPLASH_ICON = 0x0101062c, 0x0101062d # windowSplashScreenBackground, …AnimatedIcon (Android 12 on)
+    # Screen densities Android keeps images for, as dots per inch; the launcher icon is 48 "dp" (48 pixels at 160).
+    DENSITIES = { "mdpi" => 160, "hdpi" => 240, "xhdpi" => 320, "xxhdpi" => 480, "xxxhdpi" => 640 }.freeze
+    ANY_DENSITY = 0xfffe
+    # A style: the theme it starts from and the attributes it sets.
+    Style = Struct.new(:parent, :items)
     # Turning the phone, a keyboard, dark mode and the like reach the web
     # view as they are, without Android restarting the screen.
     CONFIG_CHANGES = 0x40001ff0
@@ -104,18 +114,67 @@ module Werb
       [0x0001, 28, start + joined.bytesize, strings.size, 0, utf8 ? 0x100 : 0, start, 0].pack("vvVVVVVV") + offsets.pack("V*") + joined
     end
 
-    # resources.arsc: the table that says @mipmap/icon is the file `path`
-    # (an image for the densest screens, which Android scales down for the rest).
-    def self.resource_table(package, path)
-      values = string_pool([path], utf8: true)
-      types = string_pool(["mipmap"], utf8: false)
-      keys = string_pool(["icon"], utf8: true)
-      spec = [0x0202, 16, 20, 1, 0, 1, 1, 0].pack("vvVCCvVV")
-      config = [64, 0, 0, 0, 0, 640].pack("VVVCCv") + "\0".b * 48 # density: xxxhdpi
-      entry = [8, 0, 0, 8, 0, 3, 0].pack("vvVvCCV")
-      type = [0x0201, 84, 84 + 4 + entry.bytesize, 1, 0, 0, 1, 88].pack("vvVCCvVV") + config + [0].pack("V") + entry
+    # The number Android knows a resource by: @type/name of this app.
+    def self.resource_id(resources, type, name)
+      0x7f000000 | ((resources.keys.sort.index(type) + 1) << 16) | resources.fetch(type).keys.index(name)
+    end
+
+    # resources.arsc: the table of the app's resources.
+    #
+    #   { "color" => { "splash_background" => { {} => 0xffffffff, { night: true } => 0xff101114 } },
+    #     "mipmap" => { "icon" => { { density: 640 } => "res/mipmap-xxxhdpi/icon.png" } } }
+    #
+    # Each resource has one value per configuration it differs in (density:
+    # of the screen, sdk: Android version from which it holds, night: dark
+    # mode). A value is a colour (Integer), a file inside the .apk (String),
+    # another resource (Reference), true or false, or a Style.
+    def self.resource_table(package, resources)
+      files = resources.values.flat_map(&:values).flat_map(&:values).grep(String).uniq
+      value = lambda do |item|
+        case item
+        when Reference then [1, item.id]
+        when String then [3, files.index(item)]
+        when true, false then [0x12, item ? 0xffffffff : 0]
+        else [0x1c, item]
+        end
+      end
+      type_names = resources.keys.sort
+      key_names = resources.values.flat_map(&:keys).uniq
+      chunks = type_names.each_with_index.map do |type, index|
+        entries = resources[type]
+        # What the framework must look at to choose between a resource's values.
+        flags = entries.values.map do |by_config|
+          configs = by_config.keys
+          (configs.map { _1[:density] }.uniq.size > 1 ? 0x0100 : 0) | (configs.map { _1[:sdk] }.uniq.size > 1 ? 0x0400 : 0) |
+            (configs.map { _1[:night] }.uniq.size > 1 ? 0x1000 : 0)
+        end
+        spec = [0x0202, 16, 16 + 4 * entries.size, index + 1, 0, 0, entries.size].pack("vvVCCvV") + flags.pack("V*")
+        tables = entries.values.flat_map(&:keys).uniq.map do |config|
+          offsets, body = [], "".b
+          entries.each do |name, by_config|
+            next offsets << 0xffffffff unless by_config.key?(config)
+
+            offsets << body.bytesize
+            item = by_config[config]
+            key = key_names.index(name)
+            if item.is_a?(Style)
+              body << [16, 1, key, item.parent, item.items.size].pack("vvVVV")
+              item.items.sort.each { |attribute, set| body << [attribute, 8, 0, *value.call(set)].pack("VvCCV") }
+            else
+              body << [8, 0, key, 8, 0, *value.call(item)].pack("vvVvCCV")
+            end
+          end
+          described = [64, 0, 0, 0, 0, config[:density] || 0, 0, 0, config[:sdk] || 0, 0, 0, config[:night] ? 0x20 : 0, 0].pack("VVVCCvVVvvCCv") + "\0".b * 32
+          start = 84 + 4 * entries.size
+          [0x0201, 84, start + body.bytesize, index + 1, 0, 0, entries.size, start].pack("vvVCCvVV") + described + offsets.pack("V*") + body
+        end
+        spec + tables.join
+      end
+      values = string_pool(files, utf8: true)
+      types = string_pool(type_names, utf8: false)
+      keys = string_pool(key_names, utf8: true)
       name = package.encode("UTF-16LE").b.ljust(256, "\0".b)
-      inside = types + keys + spec + type
+      inside = types + keys + chunks.join
       packaged = [0x0200, 288, 288 + inside.bytesize, 0x7f].pack("vvVV") + name + [288, 0, 288 + types.bytesize, 0, 0].pack("VVVVV") + inside
       [0x0002, 12, 12 + values.bytesize + packaged.bytesize, 1].pack("vvVV") + values + packaged
     end
@@ -207,23 +266,30 @@ module Werb
       unless package.match?(/\A[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+\z/)
         raise Error, "#{CONFIG_PATH}: on Android app.identifier may hold only letters, numbers and underscores between its dots (#{package} does not)."
       end
-      release = @formats.include?("apk")
-      if release && !signing["keystore"]
-        raise Error, "An .apk for handing out must be signed with your own key. Set it in #{CONFIG_PATH}:\n" \
-                     "  app.android keystore: \"android/release.p12\", password: ENV[\"ANDROID_KEYSTORE_PASSWORD\"]\n" \
-                     "(`werb build android` makes an .apk signed with a debug key, for emulators and for trying it on your own phone.)"
+      if release?
+        raise Error, "#{CONFIG_PATH}: app.url is an address on this computer (#{url}); an app for handing out needs the address of the deployed app." if @config.local_url?
+
+        unless signing["keystore"]
+          raise Error, "An Android app for handing out must be signed with your own key. Set it in #{CONFIG_PATH}:\n" \
+                       "  app.android keystore: \"android/release.p12\", password: ENV[\"ANDROID_KEYSTORE_PASSWORD\"]\n" \
+                       "(`werb build android` makes an .apk signed with a debug key, for emulators and for trying it on your own phone.)"
+        end
       end
 
-      key, certificate = release ? release_key : Android.debug_key
+      key, certificate = release? ? release_key : Android.debug_key
       apk = Android.sign(*Android.zip(entries(package)), key, certificate)
-      folder = release ? @dist : @output
+      folder = release? ? @dist : @output
       FileUtils.mkdir_p(folder)
-      destination = File.join(folder, release ? "#{@config.name}-#{@config.version}-android.apk" : "#{@config.name}.apk")
+      destination = File.join(folder, release? ? "#{@config.name}-#{@config.version}-android.apk" : "#{@config.name}.apk")
       File.binwrite(destination, apk)
-      release ? { app: destination, apk: destination } : { app: destination }
+      release? ? { apk: destination } : { app: destination }
     end
 
-    def debug_signed? = !@formats.include?("apk")
+    # A release is what `werb dist` makes: signed with the developer's key,
+    # not debuggable. Anything else is a development build: signed with the
+    # debug key, debuggable, and free to talk to a server on this computer.
+    def release? = !@formats.empty?
+    def debug_signed? = !release?
 
     private
 
@@ -251,34 +317,84 @@ module Werb
     end
 
     def entries(package)
-      icon = @config.icon_for("android") || @config.icon_path
       settings = @config.shell_data.merge("url" => url)
       settings.delete("window")
-      icon ? settings["icon"] = "icon.png" : settings.delete("icon")
+      art.icon ? settings["icon"] = "icon.png" : settings.delete("icon")
       html = @config.splash_html_path
       settings["splash"] = settings["splash"].merge("html" => "splash.html") if html
+      image = @config.splash_image_path
+      settings["splash"] = settings["splash"].merge("image" => "splash.png") if image
 
-      entries = [["AndroidManifest.xml", Android.binary_xml(manifest(package, icon)), nil]]
-      if icon
-        entries << ["resources.arsc", Android.resource_table(package, "res/icon.png"), 4]
-        entries << ["res/icon.png", launcher_icon(icon), 4]
-        entries << ["assets/icon.png", File.binread(icon), nil]
-      end
+      resources, files = resources_and_files
+      entries = [["AndroidManifest.xml", Android.binary_xml(manifest(package, resources)), nil],
+                 ["resources.arsc", Android.resource_table(package, resources), 4]]
+      files.each { |path, bytes| entries << [path, bytes, path.end_with?(".png") ? 4 : nil] }
+      entries << ["assets/icon.png", art.icon.resize(192).to_png, nil] if art.icon
+      entries << ["assets/splash.png", Image.read(File.binread(image)).then { _1.width > 512 ? _1.resize(512, 512 * _1.height / _1.width) : _1 }.to_png, nil] if image
       entries << ["assets/werb.conf", Werb.conf(settings).b, nil]
       entries << ["assets/splash.html", File.binread(html), nil] if html
       entries << ["lib/#{ABI.fetch(@platform)}/libwerb.so", File.binread(Werb.shell(@platform)), 16_384]
     end
 
-    # 192 pixels is the launcher's largest size; a bigger image only adds weight.
-    def launcher_icon(icon)
-      width, = Archive.png_size(File.binread(icon))
-      return File.binread(icon) unless width && width > 192 && Werb.platform.start_with?("macos")
+    def art = @art ||= Art.new(@config, "android")
 
-      Dir.mktmpdir do |dir|
-        small = File.join(dir, "icon.png")
-        _, status = Open3.capture2e("sips", "-z", "192", "192", icon, "--out", small)
-        File.binread(status.success? ? small : icon)
+    # The app's resources (see Android.resource_table) and the files they
+    # name, as [path, bytes]: the launcher icon in every density and shape,
+    # and the launch screen's colours, image and theme.
+    def resources_and_files
+      resources = { "color" => {}, "style" => {} }
+      files = []
+      ref = ->(type, name) { Reference.new(Android.resource_id(resources, type, name)) }
+      # Types are numbered in alphabetical order, entries in the order given:
+      # every type is named before any reference to it is made.
+      resources["drawable"] = {} if art.splash
+      resources["mipmap"] = {} if art.icon
+
+      resources["color"]["splash_background"] = { {} => 0xff000000 | art.launch_background.delete_prefix("#").to_i(16),
+                                                  { night: true } => 0xff000000 | art.launch_background(dark: true).delete_prefix("#").to_i(16) }
+      if (icon = art.icon)
+        resources["color"]["icon_background"] = { {} => 0xff000000 | art.icon_background.delete_prefix("#").to_i(16) }
+        # For launchers before Android 8: the icon as it is, 48 dp.
+        resources["mipmap"]["icon"] = DENSITIES.to_h do |name, dpi|
+          files << ["res/mipmap-#{name}/icon.png", icon.resize(48 * dpi / 160).to_png]
+          [{ density: dpi }, files.last.first]
+        end
+        # From Android 8: an "adaptive" icon, which every launcher cuts to its
+        # own shape (circle, squircle…) out of a 108 dp layer. The artwork is
+        # kept inside the part no shape cuts into.
+        layer = lambda do |name, image|
+          resources["mipmap"][name] = DENSITIES.to_h do |density, dpi|
+            canvas = 108 * dpi / 160
+            files << ["res/mipmap-#{density}/#{name}.png", image.resize((canvas * 0.47).round).centered_on(canvas).to_png]
+            [{ density: dpi }, files.last.first]
+          end
+        end
+        layer.call("icon_foreground", icon)
+        layer.call("icon_monochrome", art.monochrome) if art.monochrome
+        layers = [["background", { "drawable" => ref.call("color", "icon_background") }, []],
+                  ["foreground", { "drawable" => ref.call("mipmap", "icon_foreground") }, []]]
+        layers << ["monochrome", { "drawable" => ref.call("mipmap", "icon_monochrome") }, []] if art.monochrome
+        files << ["res/mipmap-anydpi-v26/icon.xml", Android.binary_xml(["adaptive-icon", {}, layers])]
+        resources["mipmap"]["icon"][{ density: ANY_DENSITY, sdk: 26 }] = files.last.first
       end
+
+      # The launch screen: what Android shows from the tap on the icon until
+      # the runtime has drawn. Its colour is the splash's, so nothing flashes
+      # in between. Android 12 on also shows an image in the middle (288 dp,
+      # of which a circle two thirds across is seen).
+      launch = WINDOW_BACKGROUND
+      shown = Reference.new(TRANSPARENT)
+      if (image = art.launch_image(288)) # 96 dp at xxhdpi, as on the splash page
+        files << ["res/drawable-xxhdpi/splash_image.png", image.centered_on(864).to_png]
+        resources["drawable"]["splash_image"] = { { density: 480 } => files.last.first }
+        shown = ref.call("drawable", "splash_image")
+      end
+      background = ref.call("color", "splash_background")
+      modern = { launch => background, WINDOW_NO_TITLE => true, WINDOW_ACTION_BAR => false }
+      resources["style"]["App"] = { {} => Style.new(THEME_LIGHT, { launch => background }),
+                                    { sdk: 29 } => Style.new(THEME_DAY_NIGHT, modern),
+                                    { sdk: 31 } => Style.new(THEME_DAY_NIGHT, modern.merge(SPLASH_BACKGROUND => background, SPLASH_ICON => shown)) }
+      [resources, files]
     end
 
     def version_code
@@ -288,12 +404,15 @@ module Werb
       major * 10_000 + minor * 100 + patch
     end
 
-    def manifest(package, icon)
+    def manifest(package, resources)
       application = { "label" => @config.name, "hasCode" => false, "extractNativeLibs" => false,
-                      "theme" => Reference.new(background && dark?(background) ? THEME_DARK : THEME_LIGHT) }
-      application["icon"] = Reference.new(ICON) if icon
+                      "theme" => Reference.new(Android.resource_id(resources, "style", "App")) }
+      if resources["mipmap"]
+        application["icon"] = application["roundIcon"] = Reference.new(Android.resource_id(resources, "mipmap", "icon"))
+      end
       # Android refuses plain http unless the app says it means it.
       application["usesCleartextTraffic"] = true if url.start_with?("http://")
+      application["debuggable"] = true unless release?
       activity = { "name" => "android.app.NativeActivity", "exported" => true, "configChanges" => CONFIG_CHANGES }
       activity["screenOrientation"] = ORIENTATIONS[mobile["orientation"]] if ORIENTATIONS[mobile["orientation"]]
       ["manifest", { "versionCode" => version_code, "versionName" => @config.version, "package" => package }, [

@@ -33,7 +33,9 @@ def start_app
   # Behind the status bar: the colour asked for, else the splash's until the
   # first page is up and the page's own from then on.
   fixed = identity.setting("mobile.background", "")
-  background = fixed.empty? ? identity.setting("splash.background", "") : fixed
+  launch = identity.setting("splash.background", "")
+  launch = identity.setting("splash.dark.background", launch) if Desktop.dark?
+  background = fixed.empty? ? launch : fixed
   # The splash is a web view of its own, laid over the app's until the first
   # page is up; the app is requested at once, behind it. `app.splash false`: none.
   splash = identity.setting("splash", "") == "off" ? "" : identity.splash_page

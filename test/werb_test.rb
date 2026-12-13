@@ -380,10 +380,16 @@ class WerbTest < Minitest::Test
     end
   end
 
+  # A phone app's icon must be large enough for a phone: a plain red square of 512 pixels.
+  def phone_icon(path = "public/icon.png") = File.binwrite(path, Werb::Image.solid(512, 512, "#cc2233").to_png)
+
+  def plist(path) = JSON.parse(IO.popen(["plutil", "-convert", "json", "-o", "-", path], &:read))
+
   def test_ios_app
     skip "an iOS app is assembled on a Mac" unless RUBY_PLATFORM.include?("darwin")
     in_app do |dir|
-      configure(dir, %(  app.icon = "public/icon.png"\n  app.mobile orientation: :portrait, status_bar: :light\n  app.splash background: "#0b1020"))
+      phone_icon
+      configure(dir, %(  app.icon = "public/icon.png"\n  app.version = "2.3.4"\n  app.mobile orientation: :portrait, status_bar: :light, build: 56\n  app.splash background: "#0b1020"))
       app = builder(dir, "ios-simulator-arm64").build[:app]
       assert_equal "\xCF\xFA\xED\xFE".b, File.binread("#{app}/BlueWhale", 4)
       conf = File.read("#{app}/werb.conf")
@@ -391,29 +397,172 @@ class WerbTest < Minitest::Test
       assert_includes conf, "mobile.status_bar=light\n"
       assert_includes conf, "icon=icon.png\n"
       refute_includes conf, "window."
-      info = JSON.parse(IO.popen(["plutil", "-convert", "json", "-o", "-", "#{app}/Info.plist"], &:read))
+      refute_includes conf, "splash.system", "a colour was chosen: the splash page must paint it"
+      info = plist("#{app}/Info.plist")
       assert_equal "com.example.bluewhale", info["CFBundleIdentifier"]
       assert_equal "BlueWhale", info["CFBundleExecutable"]
+      assert_equal ["2.3.4", "56"], info.values_at("CFBundleShortVersionString", "CFBundleVersion")
       assert_equal %w[UIInterfaceOrientationPortrait], info["UISupportedInterfaceOrientations"]
       assert_equal "RubySceneDelegate", info.dig("UIApplicationSceneManifest", "UISceneConfigurations", "UIWindowSceneSessionRoleApplication", 0, "UISceneDelegateClassName")
       assert_equal ["iPhoneSimulator"], info["CFBundleSupportedPlatforms"]
       refute info.key?("NSAppTransportSecurity"), "https needs no exception"
       assert system("codesign", "--verify", app, err: File::NULL), "the Simulator app is not signed"
 
-      # Without Xcode's actool the icon goes in as plain images.
+      # Every size of the icon, made in Ruby, opaque, at exactly its size.
+      { "AppIcon20x20@2x" => 40, "AppIcon20x20@3x" => 60, "AppIcon29x29@2x" => 58, "AppIcon29x29@3x" => 87, "AppIcon40x40@2x" => 80, "AppIcon40x40@3x" => 120,
+        "AppIcon60x60@2x" => 120, "AppIcon60x60@3x" => 180, "AppIcon76x76@2x~ipad" => 152, "AppIcon83.5x83.5@2x~ipad" => 167 }.each do |name, size|
+        png = File.binread("#{app}/#{name}.png")
+        assert_equal [size, size], Werb::Archive.png_size(png), name
+        assert_equal 2, png.getbyte(25), "#{name} must have no alpha channel"
+      end
+      assert_equal %w[AppIcon20x20 AppIcon29x29 AppIcon40x40 AppIcon60x60], info.dig("CFBundleIcons", "CFBundlePrimaryIcon", "CFBundleIconFiles")
+      assert_includes info.dig("CFBundleIcons~ipad", "CFBundlePrimaryIcon", "CFBundleIconFiles"), "AppIcon83.5x83.5"
+      # The launch screen: the splash colour everywhere, with the icon in its middle.
+      assert_equal({ "UIImageName" => "WerbLaunch" }, info["UILaunchScreen"])
+      launch = Werb::Image.read(File.binread("#{app}/WerbLaunch@2x.png"))
+      assert_equal [2732, 2732], [launch.width, launch.height]
+      assert_equal ["#0b1020", 255], launch.at(0, 0)
+      assert_equal ["#cc2233", 255], launch.at(1366, 1366)
+
+      # With Xcode the icon is also there in the form the App Store asks for; without it, not.
+      assert_equal Werb::IOS.actool?, File.exist?("#{app}/Assets.car")
       ENV["WERB_NO_ACTOOL"] = "1"
       plain = builder(dir, "ios-simulator-arm64").build[:app]
       assert File.exist?("#{plain}/AppIcon60x60@2x.png")
       refute File.exist?("#{plain}/Assets.car")
+      refute plist("#{plain}/Info.plist").dig("CFBundleIcons", "CFBundlePrimaryIcon").key?("CFBundleIconName")
       ENV.delete("WERB_NO_ACTOOL")
 
-      # For iPhones: assembled unsigned, and said so; an .ipa is refused until the developer's signing is set.
+      # werb's own colours: the icon alone on the system's background, and a splash page that lets it through.
+      configure(dir, %(  app.icon = "public/icon.png"))
+      app = builder(dir, "ios-simulator-arm64").build[:app]
+      assert_equal [192, 192], Werb::Archive.png_size(File.binread("#{app}/WerbLaunch@2x.png"))
+      assert_includes File.read("#{app}/werb.conf"), "splash.system=on\n"
+      configure(dir, %(  app.icon = "public/icon.png"\n  app.splash false))
+      app = builder(dir, "ios-simulator-arm64").build[:app]
+      assert_equal({}, plist("#{app}/Info.plist")["UILaunchScreen"])
+      refute File.exist?("#{app}/WerbLaunch@2x.png")
+    ensure
+      ENV.delete("WERB_NO_ACTOOL")
+    end
+  end
+
+  def test_ios_release
+    skip "an iOS app is assembled on a Mac" unless RUBY_PLATFORM.include?("darwin")
+    in_app do |dir|
+      phone_icon
+      # A development build for iPhones is assembled unsigned, and says so.
+      configure(dir, %(  app.icon = "public/icon.png"))
       phone = builder(dir, "ios-arm64")
-      assert_equal ["iPhoneOS"], JSON.parse(IO.popen(["plutil", "-convert", "json", "-o", "-", "#{phone.build[:app]}/Info.plist"], &:read))["CFBundleSupportedPlatforms"]
+      assert_equal ["iPhoneOS"], plist("#{phone.build[:app]}/Info.plist")["CFBundleSupportedPlatforms"]
       assert_match(/not signed/, phone.note)
-      error = assert_raises(Werb::Error) { builder(dir, "ios-arm64", []).build }
-      assert_match(/app\.ios identity:/, error.message)
+
+      # The release: an .ipa holding Payload/<Name>.app. Without an identity it is unsigned, and named so.
+      ipa = builder(dir, "ios-arm64", []).build[:ipa]
+      assert_equal "dist/Blue Whale-1.0.0-ios-unsigned.ipa", ipa.delete_prefix("#{File.realpath(dir)}/")
+      names = IO.popen(["unzip", "-Z1", ipa], &:read).lines(chomp: true)
+      assert_includes names, "Payload/Blue Whale.app/Info.plist"
+      assert_includes names, "Payload/Blue Whale.app/BlueWhale"
+      assert_empty names.grep(%r{/\._|__MACOSX}), "no Finder leftovers belong in an .ipa"
+      refute_includes names, "Payload/Blue Whale.app/_CodeSignature/CodeResources"
+
+      # Signing itself, proven with the identity that needs no account ("-", ad hoc).
+      configure(dir, %(  app.icon = "public/icon.png"\n  app.ios identity: "-"))
+      signed = builder(dir, "ios-arm64", %w[ipa zip]).build
+      assert_equal "dist/Blue Whale-1.0.0-ios.ipa", signed[:ipa].delete_prefix("#{File.realpath(dir)}/")
+      assert File.exist?(signed[:zip])
+      assert system("codesign", "--verify", "--strict", signed[:app], err: File::NULL), "the signature does not verify"
+      assert_includes IO.popen(["unzip", "-Z1", signed[:ipa]], &:read), "Payload/Blue Whale.app/_CodeSignature/CodeResources"
+
+      # A real identity needs its provisioning profile beside it.
+      configure(dir, %(  app.icon = "public/icon.png"\n  app.ios identity: "Apple Distribution: Nobody (XXXXXXXXXX)"))
+      assert_match(/needs profile:/, assert_raises(Werb::Error) { builder(dir, "ios-arm64", []).build }.message)
+      configure(dir, %(  app.icon = "public/icon.png"\n  app.ios identity: "Apple Distribution: Nobody (XXXXXXXXXX)", profile: "missing.mobileprovision"))
+      assert_match(/profile was not found/, assert_raises(Werb::Error) { builder(dir, "ios-arm64", []).build }.message)
+
+      # The Simulator takes a zipped .app, never an .ipa.
+      configure(dir, %(  app.icon = "public/icon.png"))
+      zip = builder(dir, "ios-simulator-arm64", []).build[:zip]
+      assert_equal "dist/Blue Whale-1.0.0-ios-simulator.zip", zip.delete_prefix("#{File.realpath(dir)}/")
+      assert_match(/An \.ipa is for iPhones/, assert_raises(Werb::Error) { builder(dir, "ios-simulator-arm64", ["ipa"]).build }.message)
       assert_raises(Werb::Error) { Werb::CLI.new.run(%w[dist ios --dmg]) }
+
+      # A development build may talk to a server on this computer; a release may not even name one.
+      File.write("#{dir}/config/werb.rb", %(Werb.configure do |app|\n  app.url = "http://127.0.0.1:3000"\nend\n))
+      local = Werb::Config.load(dir)
+      assert plist("#{Werb::IOS.new(local, platform: "ios-simulator-arm64", output: "#{dir}/build/sim", dist: "#{dir}/dist").build[:app]}/Info.plist").dig("NSAppTransportSecurity", "NSAllowsLocalNetworking")
+      assert_match(/address on this computer/, assert_raises(Werb::Error) { builder(dir, "ios-arm64", []).build }.message)
+    end
+  end
+
+  def test_images_are_read_resized_and_written_in_ruby
+    icon = Werb::Image.read(Werb::Archive.sample_icon(256))
+    assert_equal [256, 256], [icon.width, icon.height]
+    assert_equal ["#000000", 0], icon.at(0, 0), "the corner of the sample icon is see-through"
+    assert_equal 255, icon.at(128, 128).last
+    refute icon.opaque?
+
+    # A flat colour stays that colour at any size, up or down.
+    flat = Werb::Image.solid(100, 100, "#336699")
+    [10, 37, 50, 64, 250].each do |size|
+      small = flat.resize(size)
+      assert_equal [size, size], [small.width, small.height]
+      assert_equal [["#336699", 255]] * 3, [small.at(0, 0), small.at(size / 2, size / 2), small.at(size - 1, size - 1)], "at #{size}"
+    end
+
+    # Transparent pixels lend no colour: half red, half nothing, is red at half strength, not dark red.
+    half = Werb::Image.new(2, 1, [204, 34, 51, 255, 0, 255, 0, 0].pack("C*")).resize(1, 1)
+    assert_equal ["#cc2233", 128], half.at(0, 0)
+    odd = Werb::Image.new(3, 3, ([204, 34, 51, 255] * 6 + [0, 255, 0, 0] * 3).pack("C*")).resize(2, 2) # not a whole halving
+    assert_equal "#cc2233", odd.at(0, 0).first
+    assert_equal "#cc2233", odd.at(1, 1).first
+    assert_operator odd.at(1, 1).last, :<, odd.at(0, 0).last
+
+    # Written and read back, with and without alpha; other kinds of PNG are read too.
+    assert_equal icon.pixels, Werb::Image.read(icon.to_png).pixels
+    over = icon.over("#0b1020")
+    assert over.opaque?
+    assert_equal ["#0b1020", 255], Werb::Image.read(over.to_png(alpha: false)).at(0, 0)
+    assert_equal ["#000000", 0], Werb::Image.read(PNG).at(0, 0) # one pixel, read by the same reader
+    chunk = ->(type, data) { [data.bytesize].pack("N") + type + data + [Zlib.crc32(type + data)].pack("N") }
+    palette = Werb::Image::SIGNATURE + chunk.call("IHDR", [2, 1, 8, 3, 0, 0, 0].pack("NNC5")) + chunk.call("PLTE", [255, 0, 0, 0, 0, 255].pack("C*")) +
+              chunk.call("tRNS", [255, 128].pack("C*")) + chunk.call("IDAT", Zlib::Deflate.deflate("\0\0\1".b)) + chunk.call("IEND", "")
+    assert_equal [["#ff0000", 255], ["#0000ff", 128]], [Werb::Image.read(palette).at(0, 0), Werb::Image.read(palette).at(1, 0)]
+    filtered = Werb::Image::SIGNATURE + chunk.call("IHDR", [2, 2, 8, 2, 0, 0, 0].pack("NNC5")) +
+               chunk.call("IDAT", Zlib::Deflate.deflate([1, 10, 20, 30, 1, 1, 1, 2, 0, 0, 0, 5, 5, 5].pack("C*"))) + chunk.call("IEND", "") # filters "sub" and "up"
+    picture = Werb::Image.read(filtered)
+    assert_equal [["#0a141e", 255], ["#0b151f", 255], ["#0a141e", 255], ["#101a24", 255]], [picture.at(0, 0), picture.at(1, 0), picture.at(0, 1), picture.at(1, 1)]
+
+    # In the middle of a larger image; rounded corners; a one-colour shape.
+    padded = flat.resize(10).centered_on(30)
+    assert_equal [["#000000", 0], ["#336699", 255]], [padded.at(0, 0), padded.at(15, 15)]
+    assert_equal ["#101114", 255], flat.resize(10).centered_on(30, color: "#101114").at(29, 29)
+    round = flat.rounded
+    assert_equal [0, 255], [round.at(0, 0).last, round.at(50, 50).last]
+    assert_equal ["#ffffff", 255], flat.silhouette.at(3, 3)
+  end
+
+  def test_phone_icons_must_be_square_and_large_enough
+    in_app do |dir|
+      ENV["WERB_HOME"] = "#{dir}/home"
+      configure(dir, %(  app.icon = "public/icon.png")) # the one-pixel icon of these tests
+      assert_match(/app\.icon must be at least 512 pixels wide for a phone app.*public\/icon\.png is 1/, assert_raises(Werb::Error) { builder(dir, "android-arm64").build }.message)
+      File.binwrite("public/icon.png", Werb::Image.solid(600, 512, "#cc2233").to_png)
+      assert_match(/app\.icon must be square.*600 by 512/, assert_raises(Werb::Error) { builder(dir, "android-arm64").build }.message)
+      File.write("public/icon.png", "\x89PNG\r\n\x1a\nnot really")
+      assert_match(/could not be read as a PNG/, assert_raises(Werb::Error) { builder(dir, "android-arm64").build }.message)
+      phone_icon
+      { %(app.icon "public/icon.png", background: "navy") => /app\.icon background: must be a colour/,
+        %(app.icon "public/icon.png", monochrome: "missing.png") => /monochrome: was not found/,
+        %(app.splash image: "missing.png") => /app\.splash image: was not found/,
+        %(app.splash dark: "black") => /app\.splash dark: must be colours/,
+        %(app.splash dark: { background: "black" }) => /app\.splash colours must look like/ }.each do |line, message|
+        assert_match message, assert_raises(Werb::Error) { configure(dir, "  #{line}").validate! }.message
+      end
+      assert configure(dir, %(  app.icon "public/icon.png", background: "#0b1020"\n  app.splash background: "#ffffff", dark: { background: "#000000", color: "#eeeeee" })).validate!
+      assert_includes Werb::Config.load(dir).to_conf, "splash.dark.background=#000000\n"
+    ensure
+      ENV.delete("WERB_HOME")
     end
   end
 
@@ -468,12 +617,35 @@ class WerbTest < Minitest::Test
   def test_android_apk_is_assembled_and_signed_in_ruby
     in_app do |dir|
       ENV["WERB_HOME"] = "#{dir}/home"
-      configure(dir, %(  app.icon = "public/icon.png"\n  app.mobile orientation: :portrait, status_bar: :light\n  app.splash background: "#0b1020"))
+      phone_icon
+      settings = %(  app.icon "public/icon.png", background: "#102030"\n  app.version = "2.3.4"\n  app.mobile orientation: :portrait, status_bar: :light, build: 56\n  app.splash background: "#0b1020", dark: { background: "#000000" })
+      configure(dir, settings)
       result = builder(dir, "android-arm64").build
       assert_equal "build/android-arm64/Blue Whale.apk", result[:app].delete_prefix("#{File.realpath(dir)}/")
       apk = File.binread(result[:app])
       files, = apk_files(apk)
-      assert_equal %w[AndroidManifest.xml assets/icon.png assets/werb.conf lib/arm64-v8a/libwerb.so res/icon.png resources.arsc], files.keys.sort
+      densities = %w[mdpi hdpi xhdpi xxhdpi xxxhdpi]
+      assert_equal (%w[AndroidManifest.xml assets/icon.png assets/werb.conf lib/arm64-v8a/libwerb.so res/drawable-xxhdpi/splash_image.png
+                       res/mipmap-anydpi-v26/icon.xml resources.arsc] + densities.flat_map { %W[res/mipmap-#{_1}/icon.png res/mipmap-#{_1}/icon_foreground.png] }).sort, files.keys.sort
+      # The launcher icon in every density (48 dp), and the layer of the adaptive icon (108 dp) with the artwork inside its safe middle.
+      densities.zip([48, 72, 96, 144, 192], [108, 162, 216, 324, 432]).each do |density, legacy, layer|
+        assert_equal [legacy, legacy], Werb::Archive.png_size(files["res/mipmap-#{density}/icon.png"][0])
+        foreground = Werb::Image.read(files["res/mipmap-#{density}/icon_foreground.png"][0])
+        assert_equal [layer, layer], [foreground.width, foreground.height]
+        assert_equal [0, 255], [foreground.at(layer / 5, layer / 2).last, foreground.at(layer / 2, layer / 2).last], "#{density}: clear at the edge, solid in the middle"
+      end
+      adaptive = files["res/mipmap-anydpi-v26/icon.xml"][0]
+      %w[adaptive-icon background foreground drawable].each { assert_includes adaptive, _1.encode("UTF-16LE").b }
+      refute_includes adaptive, "monochrome".encode("UTF-16LE").b, "no shape was given for themed icons"
+      # The resource table: launch colours for light and dark, the icon's background, the theme with Android 12's launch screen.
+      table = files["resources.arsc"][0]
+      [[0xff0b1020, "light launch colour"], [0xff000000, "dark launch colour"], [0xff102030, "icon background"]].each do |color, what|
+        assert_includes table, [8, 0, 0x1c, color].pack("vCCV"), what
+      end
+      [Werb::Android::SPLASH_BACKGROUND, Werb::Android::SPLASH_ICON, Werb::Android::WINDOW_BACKGROUND, Werb::Android::THEME_DAY_NIGHT].each { assert_includes table, [_1].pack("V") }
+      %w[splash_background icon_background splash_image icon icon_foreground App res/mipmap-anydpi-v26/icon.xml].each { assert_includes table, _1 }
+      splash = Werb::Image.read(files["res/drawable-xxhdpi/splash_image.png"][0])
+      assert_equal [864, 0, "#cc2233"], [splash.width, splash.at(100, 432).last, splash.at(432, 432).first]
       assert_includes files["assets/werb.conf"][0], "url=https://app.example.com\n"
       assert_includes files["assets/werb.conf"][0], "mobile.status_bar=light\n"
       assert_equal File.binread(Werb.shell("android-arm64")), files["lib/arm64-v8a/libwerb.so"][0]
@@ -487,6 +659,9 @@ class WerbTest < Minitest::Test
         assert_includes manifest, text.encode("UTF-16LE").b, "the manifest does not name #{text}"
       end
       refute_includes manifest, "usesCleartextTraffic".encode("UTF-16LE").b, "https needs no exception"
+      assert_includes manifest, "debuggable".encode("UTF-16LE").b, "a development build can be debugged"
+      assert_includes manifest, "2.3.4".encode("UTF-16LE").b
+      assert_includes manifest, [8, 0, 0x10, 56].pack("vCCV"), "versionCode is the build number"
       assert_equal "/C=US/O=Android/CN=Android Debug", apk_signer(apk).subject.to_s
       assert_match(/debug key/, builder(dir, "android-arm64").tap(&:build).note)
       assert_equal apk, File.binread(builder(dir, "android-arm64").build[:app]), "the same input must give the same .apk"
@@ -500,11 +675,19 @@ class WerbTest < Minitest::Test
       certificate.public_key, certificate.serial, certificate.not_before, certificate.not_after = key.public_key, 1, Time.now - 60, Time.now + 3600
       certificate.sign(key, OpenSSL::Digest.new("SHA256"))
       File.binwrite("release.p12", OpenSSL::PKCS12.create("secret", "release", key, certificate).to_der)
-      configure(dir, %(  app.android keystore: "release.p12", password: "secret"))
+      configure(dir, settings + %(\n  app.android keystore: "release.p12", password: "secret"))
       release = builder(dir, "android-arm64", []).build[:apk]
-      assert_equal "dist/Blue Whale-1.0.0-android.apk", release.delete_prefix("#{File.realpath(dir)}/")
+      assert_equal "dist/Blue Whale-2.3.4-android.apk", release.delete_prefix("#{File.realpath(dir)}/")
       assert_equal "/CN=Blue Whale Ltd", apk_signer(File.binread(release)).subject.to_s
-      configure(dir, %(  app.android keystore: "release.p12", password: "wrong"))
+      released = apk_files(File.binread(release)).first["AndroidManifest.xml"][0]
+      refute_includes released, "debuggable".encode("UTF-16LE").b, "a release cannot be debugged"
+      refute_includes released, "usesCleartextTraffic".encode("UTF-16LE").b
+      assert_includes released, [8, 0, 0x10, 56].pack("vCCV")
+      # A release cannot point at this computer.
+      File.write("#{dir}/config/werb.rb", %(Werb.configure do |app|\n  app.url = "http://localhost:3000"\n  app.android keystore: "release.p12", password: "secret"\nend\n))
+      assert_match(/address on this computer/, assert_raises(Werb::Error) { builder(dir, "android-arm64", []).build }.message)
+      assert_includes apk_files(File.binread(builder(dir, "android-arm64").build[:app])).first["AndroidManifest.xml"][0], "usesCleartextTraffic".encode("UTF-16LE").b
+      configure(dir, settings + %(\n  app.android keystore: "release.p12", password: "wrong"))
       assert_match(/could not be opened/, assert_raises(Werb::Error) { builder(dir, "android-arm64", []).build }.message)
 
       configure(dir, %(  app.identifier = "com.blue-whale.app"))
@@ -521,9 +704,15 @@ class WerbTest < Minitest::Test
     pool_size = xml.byteslice(12, 4).unpack1("V")
     assert_equal [0x0180, 8, 24, 0x01010001, 0x01010002, 0x0101000c, 0x0101021b], xml.byteslice(8 + pool_size, 24).unpack("vvVV4")
     assert_includes xml, [0x7f010000].pack("V")
-    table = Werb::Android.resource_table("a.b", "res/icon.png")
+    resources = { "color" => { "paper" => { {} => 0xffffffff, { night: true } => 0xff101114 } },
+                  "mipmap" => { "icon" => { { density: 640 } => "res/icon.png" } },
+                  "style" => { "App" => { {} => Werb::Android::Style.new(0x0103012c, { 0x01010054 => Werb::Android::Reference.new(0x7f010000) }) } } }
+    assert_equal [0x7f010000, 0x7f020000, 0x7f030000], [%w[color paper], %w[mipmap icon], %w[style App]].map { Werb::Android.resource_id(resources, *_1) }
+    table = Werb::Android.resource_table("a.b", resources)
     assert_equal [0x0002, 12, table.bytesize, 1], table.unpack("vvVV")
     assert_includes table, "res/icon.png"
+    assert_includes table, [8, 0, 0x1c, 0xff101114].pack("vCCV")
+    assert_includes table, [16, 1, 2, 0x0103012c, 1, 0x01010054, 8, 0, 1, 0x7f010000].pack("vvVVVVvCCV"), "the style, its parent and its one attribute"
   end
 
   # The promise of the project: every source file is Ruby.

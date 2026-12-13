@@ -57,11 +57,28 @@ class Identity
     return File.read(File.join(@base, custom)) if custom && File.exist?(File.join(@base, custom))
 
     colors = "body{background:#fff;color:#111}@media(prefers-color-scheme:dark){body{background:#101114;color:#f2f2f2}}"
+    # On a phone the launch screen behind may already be the right colour: let it show through.
+    colors = "body{background:transparent;color:#111}@media(prefers-color-scheme:dark){body{color:#f2f2f2}}" if @settings["splash.system"] == "on"
     background = @settings["splash.background"]
     color = @settings["splash.color"]
-    colors = "body{background:#{background || "#fff"};color:#{color || "#111"}}" if background || color
+    dark_background = @settings["splash.dark.background"]
+    dark_color = @settings["splash.dark.color"]
+    if background || color || dark_background || dark_color
+      colors = "body{background:#{background || "#fff"};color:#{color || "#111"}}"
+      if dark_background || dark_color
+        colors = colors + "@media(prefers-color-scheme:dark){body{background:#{dark_background || background || "#101114"};color:#{dark_color || color || "#f2f2f2"}}}"
+      end
+    end
+    # The picture: app.splash image:, else the app's icon.
+    picture = @icon_path
+    image = @settings["splash.image"]
+    picture = File.join(@base, image) if image && File.exist?(File.join(@base, image))
     icon = ""
-    icon = "<img src=\"data:image/png;base64,#{Desktop.file_base64(@icon_path)}\" alt=\"\">" unless @icon_path.empty?
+    icon = "<img src=\"data:image/png;base64,#{Desktop.file_base64(picture)}\" alt=\"\">" unless picture.empty?
+    words = "<div>#{escape(@settings["splash.text"] || @name)}</div><div class=bar></div>"
+    # The picture sits exactly in the middle, where a phone's launch screen
+    # shows it too, with the name and the bar hung below it.
+    mark = picture.empty? ? words : "<div class=mark>#{icon}<div class=below>#{words}</div></div>"
     "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width,initial-scale=1\"><title>#{escape(@name)}</title><style>" \
       "html,body{height:100%;margin:0}" \
       "body{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;font:500 15px system-ui,sans-serif}" \
@@ -70,7 +87,9 @@ class Identity
       ".bar{width:132px;height:3px;border-radius:3px;background:rgba(127,127,127,.25);overflow:hidden}" \
       ".bar:after{content:'';display:block;width:40%;height:100%;border-radius:3px;background:currentColor;animation:slide 1.1s ease-in-out infinite}" \
       "@keyframes slide{from{transform:translateX(-100%)}to{transform:translateX(250%)}}" \
-      "</style>#{icon}<div>#{escape(@settings["splash.text"] || @name)}</div><div class=bar></div>"
+      ".mark{position:relative;width:96px;height:96px}.mark img{display:block}" \
+      ".below{position:absolute;top:118px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;align-items:center;gap:22px;white-space:nowrap}" \
+      "</style>#{mark}"
   end
 
   def failure_page

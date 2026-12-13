@@ -85,6 +85,7 @@ $edge_to_edge = false
 $follow_page = true
 $controller = nil
 $splash_view = nil
+$launch_view = nil
 $scene_class = nil
 $waiting_reply = nil # the page's alert() or confirm(), waiting for its answer
 $waiting_kind = ""
@@ -150,12 +151,29 @@ def scene_connected(delegate, command, scene, session, options)
     # The splash is a web view of its own, laid over the app's until the first
     # page is up: the app loads behind it meanwhile, and the splash is never a
     # page one can swipe back to.
+    # Under it, the launch screen's own image in the same place: iOS takes
+    # its launch screen away at the first frame, before the splash page has
+    # drawn, and this keeps the picture standing meanwhile.
+    launch_image = ObjC.msg_p(objc_class("UIImage"), selector("imageNamed:"), ns_string("WerbLaunch"))
+    if launch_image != nil
+      $launch_view = ObjC.msg_p(ObjC.msg(objc_class("UIImageView"), selector("alloc")), selector("initWithImage:"), launch_image)
+      ObjC.msg_l($launch_view, selector("setContentMode:"), 4) # centred, at its own size
+      ObjC.msg_l($launch_view, selector("setClipsToBounds:"), 1)
+      ObjC.msg_l($launch_view, selector("setTranslatesAutoresizingMaskIntoConstraints:"), 0)
+      ObjC.msg_p($root_view, selector("addSubview:"), $launch_view)
+      pin($launch_view, $root_view, "topAnchor")
+      pin($launch_view, $root_view, "bottomAnchor")
+      pin($launch_view, $root_view, "leadingAnchor")
+      pin($launch_view, $root_view, "trailingAnchor")
+    end
     $splash_view = ObjC.msg_rect_p(ObjC.msg(objc_class("WKWebView"), selector("alloc")), selector("initWithFrame:configuration:"), ObjC.Rect_new, ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new")))
     ObjC.msg_p($splash_view, selector("setNavigationDelegate:"), delegate)
-    # Until its page is drawn it shows the colour behind it, not a white sheet.
+    # Until its page is drawn it shows what is behind it, not a white sheet.
     ObjC.msg_l($splash_view, selector("setOpaque:"), 0)
     ObjC.msg_l($splash_view, selector("setTag:"), 1)
-    ObjC.msg_p($splash_view, selector("setBackgroundColor:"), background)
+    clear = ObjC.msg(objc_class("UIColor"), selector("clearColor"))
+    ObjC.msg_p($splash_view, selector("setBackgroundColor:"), clear)
+    ObjC.msg_p(ObjC.msg($splash_view, selector("scrollView")), selector("setBackgroundColor:"), clear)
     ObjC.msg_l($splash_view, selector("setTranslatesAutoresizingMaskIntoConstraints:"), 0)
     ObjC.msg_l(ObjC.msg($splash_view, selector("scrollView")), selector("setContentInsetAdjustmentBehavior:"), 2)
     ObjC.msg_p($root_view, selector("addSubview:"), $splash_view)
@@ -179,6 +197,11 @@ def remove_splash
   ObjC.msg($splash_view, selector("removeFromSuperview"))
   # Let go of it, so that iOS ends the process that drew it.
   ObjC.msg($splash_view, selector("release"))
+  if $launch_view != nil
+    ObjC.msg($launch_view, selector("removeFromSuperview"))
+    ObjC.msg($launch_view, selector("release"))
+    $launch_view = nil
+  end
   $splash_view = nil
 end
 
@@ -281,6 +304,12 @@ end
 def status_bar_hidden(controller, command) = $status_bar == "hidden"
 
 module Desktop
+  # Whether the phone is in dark mode.
+  def self.dark?
+    screen = ObjC.msg(objc_class("UIScreen"), selector("mainScreen"))
+    ObjC.msg_long(ObjC.msg(screen, selector("traitCollection")), selector("userInterfaceStyle")) == 2
+  end
+
   # The folder inside the app that holds its settings and icon.
   def self.resources
     ruby_string(ObjC.msg(ObjC.msg(objc_class("NSBundle"), selector("mainBundle")), selector("resourcePath")))

@@ -12,7 +12,7 @@ module Werb
   class Builder
     # The package kinds each system can be built as; the first is the default.
     FORMATS = { "macos" => %w[dmg zip], "windows" => %w[setup zip], "linux" => %w[deb rpm tar zip],
-                "ios" => %w[ipa], "android" => %w[apk] }.freeze
+                "ios" => %w[ipa zip], "android" => %w[apk] }.freeze
 
     def self.formats_for(platform) = FORMATS.fetch(platform.split("-").first)
 
@@ -31,6 +31,7 @@ module Werb
     # A .dmg can only be made on a Mac, so elsewhere a macOS app is zipped.
     def default_format
       return "zip" if @platform.start_with?("macos") && !mac_host?
+      return "zip" if @platform.include?("simulator") # an .ipa is for iPhones
 
       Builder.formats_for(@platform).first
     end
@@ -50,7 +51,7 @@ module Werb
     # Something the developer should know about what was just built, or nil.
     def note
       if @mobile.respond_to?(:unsigned?) && @mobile.unsigned?
-        "not signed, so it cannot be installed on an iPhone yet: set app.ios identity: and profile: in #{CONFIG_PATH} (docs/mobile.md)."
+        "not signed, so no iPhone installs it yet: set app.ios identity: and profile: in #{CONFIG_PATH} (docs/mobile.md)."
       elsif @mobile.respond_to?(:debug_signed?) && @mobile.debug_signed?
         "signed with a debug key: it installs on emulators and on your own phone. `werb dist android` signs it with your key (docs/mobile.md)."
       end

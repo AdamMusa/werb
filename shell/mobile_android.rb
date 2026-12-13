@@ -115,6 +115,7 @@ module Droid
   ffi_write_ptr :set_object4, 32
   ffi_write_u64 :set_number0, 0
   ffi_write_u64 :set_number1, 8
+  ffi_write_u64 :set_number2, 16
 end
 
 # arm64 machine instructions: call the function at an address. Given the
@@ -147,6 +148,7 @@ $activity = nil
 $activity_object = nil
 $webview = nil
 $splash_view = nil
+$launch_view = nil
 $frame = nil
 $loading = false
 $input = nil
@@ -321,6 +323,11 @@ def remove_splash
   java_void($frame, "removeView", "(Landroid/view/View;)V")
   java_void($splash_view, "destroy", "()V")
   $splash_view = nil
+  return if $launch_view == nil
+
+  object0($launch_view)
+  java_void($frame, "removeView", "(Landroid/view/View;)V")
+  $launch_view = nil
 end
 
 # Every 20 ms until the app's first page is up: has it finished loading?
@@ -385,11 +392,20 @@ def activity_destroyed(activity, unused)
 end
 
 module Desktop
+  # Whether the phone is in dark mode (known from Android 11 on).
+  def self.dark?
+    return false if Droid.activity_sdk($activity) < 30
+
+    resources = java_object($activity_object, "getResources", "()Landroid/content/res/Resources;")
+    java_yes?(java_object(resources, "getConfiguration", "()Landroid/content/res/Configuration;"), "isNightModeActive", "()Z")
+  end
+
   # The folder the app's settings and icon are read from.
   def self.resources
     unpack("werb.conf")
     unpack("icon.png")
     unpack("splash.html")
+    unpack("splash.png")
     $resources
   end
 
@@ -418,33 +434,57 @@ module Desktop
 
     # The page stays clear of the status and navigation bars: the frame
     # around the web view takes their space, in the background colour.
+    # The splash lies over all of it, bars included, as Android's launch screen does.
+    object0($activity_object)
+    inner = java_new("android/widget/FrameLayout", "(Landroid/content/Context;)V")
     object0($activity_object)
     frame = keep(java_new("android/widget/FrameLayout", "(Landroid/content/Context;)V"))
     $frame = frame
     unless edge_to_edge
       number0(1)
-      java_void(frame, "setFitsSystemWindows", "(Z)V")
+      java_void(inner, "setFitsSystemWindows", "(Z)V")
     end
     if color_number(background) != -1
       number0(color_number(background))
       java_void(frame, "setBackgroundColor", "(I)V")
       status_bar = dark?(background) ? "light" : "dark" if status_bar.empty?
     end
-    # With no colour asked for, the app's theme is the light one: dark icons show on it.
-    status_bar = "dark" if status_bar.empty?
+    # With no colour asked for, the bars show the theme's: white, near-black in dark mode.
+    status_bar = dark? ? "light" : "dark" if status_bar.empty?
     object0($webview)
+    java_void(inner, "addView", "(Landroid/view/View;)V")
+    object0(inner)
     java_void(frame, "addView", "(Landroid/view/View;)V")
 
     # The splash is a web view of its own, laid over the app's until the
     # first page is up: the app loads behind it meanwhile, and the splash is
     # never a page that Back leads to.
     unless splash_html.empty?
+      # Under it, the launch screen's own image in the same place: Android
+      # takes its launch screen away at the first frame, before the splash
+      # page has drawn, and this keeps the picture standing meanwhile.
+      resources = java_object($activity_object, "getResources", "()Landroid/content/res/Resources;")
+      object0(java_text("splash_image"))
+      object1(java_text("drawable"))
+      object2(java_object($activity_object, "getPackageName", "()Ljava/lang/String;"))
+      picture = java_number(resources, "getIdentifier", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)I")
+      if picture != 0
+        object0($activity_object)
+        $launch_view = keep(java_new("android/widget/ImageView", "(Landroid/content/Context;)V"))
+        number0(picture)
+        java_void($launch_view, "setImageResource", "(I)V")
+        number0(0xfffffffe) # as large as the image is
+        number1(0xfffffffe)
+        Droid.set_number2($arguments, 17) # in the middle
+        place = java_new("android/widget/FrameLayout$LayoutParams", "(III)V")
+        object0($launch_view)
+        object1(place)
+        java_void(frame, "addView", "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V")
+      end
       object0($activity_object)
       $splash_view = keep(java_new("android/webkit/WebView", "(Landroid/content/Context;)V"))
-      if color_number(background) != -1
-        number0(color_number(background))
-        java_void($splash_view, "setBackgroundColor", "(I)V")
-      end
+      number0(0) # see-through until its page is drawn
+      java_void($splash_view, "setBackgroundColor", "(I)V")
       object0(nil)
       object1(java_text(splash_html))
       object2(java_text("text/html"))

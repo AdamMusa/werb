@@ -21,19 +21,20 @@ module Werb
         werb dev ios                              run this app in the iOS Simulator, served from this folder
         werb preview ios                          show the address from werb.rb in the iOS Simulator
         werb build ios                            assemble the iPhone app into build/ (ios-simulator: for the Simulator)
-        werb dist ios                             sign it and package an .ipa (needs app.ios identity: and profile:)
+        werb dist ios                             the release, as an .ipa (signed when app.ios identity: and profile: are set)
         werb dev ios --device "iPhone 17"         choose the simulator, by name or identifier
         werb dev android                          run this app on the connected Android emulator or phone (needs adb)
         werb preview android                      show the address from werb.rb there
         werb build android                        assemble the .apk into build/, signed with a debug key
-        werb dist android                         sign it with your key (app.android keystore:) into dist/
+        werb dist android                         the release, signed with your key (app.android keystore:), into dist/
+        werb dist ios android                     both at once
 
       Packages made by `werb dist` (the first of each line is the default):
 
         macos     --dmg  --zip
         windows   --setup  --zip
         linux     --deb  --tar  --zip
-        ios       --ipa
+        ios       --ipa  --zip (ios-simulator: --zip)
         android   --apk
 
       For example:  werb dist linux --deb --tar      werb dist all
@@ -324,7 +325,7 @@ module Werb
       PLATFORMS.each do |platform|
         path = Werb.shell_path(platform)
         source = path.start_with?(Werb.shells_dir) ? "shipped with the gem" : "compiled on this computer"
-        puts format("  %-16s %s", platform, File.file?(path) ? "ready: #{source}, #{(File.size(path) / 1024.0).round} KB" : "not available")
+        puts format("  %-20s %s", platform, File.file?(path) ? "ready: #{source}, #{(File.size(path) / 1024.0).round} KB" : "not available")
       end
       puts "", "Packages `werb dist` can make here:"
       host_mac = Werb.platform.start_with?("macos")
@@ -333,7 +334,12 @@ module Werb
         "Windows setup" => "ready: made by werb itself",
         "Linux   .deb" => "ready: made by werb itself",
         "Linux   .rpm" => tool("rpmbuild", "install rpm (apt install rpm · dnf install rpm-build · brew install rpm)"),
-        "any     .zip .tar.gz" => "ready: made by werb itself" }.each { |name, state| puts format("  %-22s %s", name, state) }
+        "any     .zip .tar.gz" => "ready: made by werb itself",
+        "Android .apk" => "ready: made and signed by werb itself (your key: app.android keystore:)",
+        "Android emulator/phone" => mobile_tool { Emulator.adb }&.then { "ready: uses #{_1}" } || "not available: `werb dev android` needs adb (Android SDK platform-tools); building does not",
+        "iOS     .app .ipa" => host_mac ? "#{tool("codesign")} (your identity: app.ios identity:, profile:)" : "needs a Mac",
+        "iOS     App Store icon" => host_mac ? (IOS.actool? ? "ready: uses Xcode's actool" : "not available: needs Xcode (without it the icon goes in as plain images)") : "needs a Mac",
+        "iOS     Simulator" => host_mac && Kernel.system("xcrun", "--find", "simctl", out: File::NULL, err: File::NULL) ? "ready: uses Xcode's simctl" : "not available: needs a Mac with Xcode" }.each { |name, state| puts format("  %-24s %s", name, state) }
       puts "", "Settings:"
       if (path = Werb.config_path)
         config = Config.load
@@ -350,6 +356,12 @@ module Werb
       ready = File.file?(Werb.shell_path(Werb.platform))
       puts "", ready ? "This computer is ready: `werb dev`, `werb build`, `werb dist`." : "There is no runtime for #{Werb.platform} yet, and one could not be compiled here (see Spinel above)."
       exit 1 unless ready
+    end
+
+    def mobile_tool
+      yield
+    rescue Error
+      nil
     end
 
     def tool(name, hint = "not found")

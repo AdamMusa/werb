@@ -97,14 +97,20 @@ module Werb
 
     def initialize
       @window, @splash, @icons, @categories = {}, {}, {}, nil
-      @mobile, @ios, @android = {}, {}, {}
+      @mobile, @ios, @android, @icon_art = {}, {}, {}, {}
     end
 
     # app.icon = "public/icon.png"          one PNG, converted for every system
     # app.icon macos: "art/app.icns", windows: "art/app.ico", linux: "art/app.png"
     #                                       your own file for a system, used as it is
-    def icon(path = nil, **systems)
+    # app.icon "art/icon.png", background: "#0b1020", monochrome: "art/shape.png"
+    #                                       on phones: the colour behind the icon where a system
+    #                                       shapes or fills it, and a one-colour shape for
+    #                                       Android's themed icons
+    def icon(path = nil, background: nil, monochrome: nil, **systems)
       @icon = path if path
+      @icon_art["background"] = background if background
+      @icon_art["monochrome"] = monochrome if monochrome
       @icons.merge!(systems.transform_keys(&:to_s))
       @icon
     end
@@ -122,7 +128,9 @@ module Werb
     # app.splash false     no splash: a hosted app is requested directly, which shows
     #                      its first page sooner but leaves the window empty until then.
     def splash(enabled = true, **options)
-      @splash = enabled ? (@splash || {}).merge(options.transform_keys(&:to_s)) : false
+      options = options.transform_keys(&:to_s)
+      options["dark"] = options["dark"].transform_keys(&:to_s) if options["dark"].is_a?(Hash)
+      @splash = enabled ? (@splash || {}).merge(options) : false
     end
 
     # app.mobile orientation: :portrait, status_bar: :light, background: "#0b1020"
@@ -143,7 +151,7 @@ module Werb
     def to_h
       { "name" => name, "url" => url, "server" => server, "identifier" => identifier, "version" => version, "icon" => icon,
         "description" => description, "publisher" => publisher, "email" => email, "license" => license,
-        "homepage" => homepage, "categories" => @categories, "copyright" => copyright, "icons" => @icons,
+        "homepage" => homepage, "categories" => @categories, "copyright" => copyright, "icons" => @icons, "icon_art" => @icon_art,
         "window" => @window, "splash" => @splash, "mobile" => @mobile, "ios" => @ios, "android" => @android }.reject { |_, value| value.nil? || value == {} }
     end
   end
@@ -244,6 +252,17 @@ module Werb
         problem("app.icon #{system}: was not found: #{relative}") unless File.file?(File.join(root, relative))
         problem("app.icon #{system}: must be a #{kinds.join(" or ")} file") unless kinds.include?(File.extname(relative).downcase)
       end
+      art = data["icon_art"] || {}
+      problem("app.icon background: must be a colour such as \"#0b1020\"") if art["background"] && !art["background"].to_s.match?(/\A#\h{6}\z/)
+      problem("app.icon monochrome: was not found: #{art["monochrome"]}") if art["monochrome"] && !File.file?(File.join(root, art["monochrome"]))
+      if data["splash"].is_a?(Hash)
+        splash = data["splash"]
+        problem("app.splash image: was not found: #{splash["image"]}") if splash["image"] && !File.file?(File.join(root, splash["image"]))
+        problem("app.splash dark: must be colours, such as dark: { background: \"#0b1020\", color: \"#ffffff\" }") unless splash["dark"].nil? || splash["dark"].is_a?(Hash)
+        [splash["background"], splash["color"], *(splash["dark"].is_a?(Hash) ? splash["dark"].values : [])].compact.each do |color|
+          problem("app.splash colours must look like \"#0b1020\" (#{color.inspect} does not)") unless color.to_s.match?(/\A#\h{6}\z/)
+        end
+      end
       mobile = data["mobile"] || {}
       unknown = mobile.keys - %w[orientation status_bar background edge_to_edge build]
       problem("app.mobile does not know #{unknown.first}: (it knows orientation, status_bar, background, edge_to_edge, build)") unless unknown.empty?
@@ -266,7 +285,16 @@ module Werb
     def identifier = data["identifier"] || "com.example.#{name.downcase.gsub(/[^a-z0-9]+/, "")}"
     # The one PNG every system's icon is made from.
     def icon_path  = Config.existing(root, data["icon"], "public/icon.png", "public/apple-touch-icon.png")
+    def icon_background = (data["icon_art"] || {})["background"]
+    def icon_monochrome_path = Config.existing(root, (data["icon_art"] || {})["monochrome"])
+    # The splash settings as a Hash ({} when there are none), or false for `app.splash false`.
+    def splash = data["splash"] == false ? false : (data["splash"] || {})
+    def splash_image_path = splash ? Config.existing(root, splash["image"]) : nil
     def splash_html_path = data["splash"].is_a?(Hash) ? Config.existing(root, data["splash"]["html"]) : nil
+
+    # True when app.url points at this computer: fine while developing, an
+    # error in something handed out.
+    def local_url? = url.to_s.match?(%r{\Ahttps?://(localhost|127\.\d+\.\d+\.\d+|10\.0\.2\.2|\[::1\])([:/]|\z)})
 
     def self.existing(root, *candidates)
       candidates.compact.map { File.join(root, _1) }.find { File.file?(_1) }

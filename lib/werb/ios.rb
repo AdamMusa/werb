@@ -3,6 +3,7 @@ require "tmpdir"
 require "open3"
 require "json"
 require_relative "archive"
+require_relative "art"
 
 module Werb
   # Assembles the iOS app: the shell (shells/ios-*/werb, Ruby compiled by
@@ -48,6 +49,7 @@ module Werb
 
     def build
       raise Error, "An iOS app can only be built on a Mac (it is signed by macOS's codesign)." unless Werb.platform.start_with?("macos")
+      raise Error, "#{CONFIG_PATH}: app.url is an address on this computer (#{url}); an app for handing out needs the address of the deployed app." if release? && @config.local_url?
 
       shell = Werb.shell(@platform)
       app = File.join(@output, "#{@config.name}.app")
@@ -58,24 +60,38 @@ module Werb
       FileUtils.chmod(0o755, File.join(app, executable))
       File.write(File.join(app, "werb.conf"), Werb.conf(settings(app)))
       File.write(File.join(app, "PkgInfo"), "APPL????")
-      File.write(File.join(app, "Info.plist"), IOS.plist(info(executable).merge(assets(app))))
+      added = assets(app)
+      File.write(File.join(app, "Info.plist"), IOS.plist(info(executable).merge(added)))
 
       result = { app: app }
       if simulator?
+        raise Error, "An .ipa is for iPhones. For the Simulator use: werb dist ios-simulator --zip" if @formats.include?("ipa")
+
         # The Simulator runs any app signed "ad hoc", which needs no account.
         run("codesign", "--force", "--sign", "-", app)
       elsif signing["identity"]
         sign(app)
-        result[:ipa] = ipa(app) if @formats.include?("ipa")
-      elsif @formats.include?("ipa")
-        raise Error, "An .ipa for iPhones must be signed. Set your Apple signing in #{CONFIG_PATH}:\n" \
-                     "  app.ios identity: \"Apple Distribution: Your Company (TEAMID)\", profile: \"path/to/app.mobileprovision\"\n" \
-                     "(`werb build ios` assembles the unsigned app; `werb dev ios` runs it in the Simulator, which needs no signing.)"
+      end
+      @formats.each do |format|
+        base = "#{File.join(@dist, @config.name)}-#{@config.version}-#{simulator? ? "ios-simulator" : "ios"}"
+        base += "-unsigned" if unsigned?
+        FileUtils.mkdir_p(@dist)
+        FileUtils.rm_f("#{base}.#{format}")
+        case format
+        when "ipa" then result[:ipa] = ipa(app, "#{base}.ipa")
+        when "zip"
+          run("ditto", "-c", "-k", "--norsrc", "--noextattr", "--keepParent", app, "#{base}.zip")
+          result[:zip] = "#{base}.zip"
+        end
       end
       result
     end
 
-    # True when the device build was left unsigned (no identity in werb.rb).
+    # A release is what `werb dist` makes: for handing out. Anything else is
+    # a development build, which may also talk to a server on this computer.
+    def release? = !@formats.empty?
+
+    # True when the iPhone build was left unsigned (no identity in werb.rb).
     def unsigned? = !simulator? && !signing["identity"]
 
     private
@@ -84,11 +100,13 @@ module Werb
     def mobile = @config.data["mobile"] || {}
     def url = @url || @config.url
 
+    def art = @art ||= Art.new(@config, "ios")
+
     def settings(app)
       settings = @config.shell_data.merge("url" => url)
       settings.delete("window")
-      if (icon = @config.icon_for("ios") || @config.icon_path)
-        FileUtils.cp(icon, File.join(app, "icon.png"))
+      if art.icon
+        File.binwrite(File.join(app, "icon.png"), art.icon.resize(288).to_png)
         settings["icon"] = "icon.png"
       else
         settings.delete("icon")
@@ -97,6 +115,14 @@ module Werb
         FileUtils.cp(html, File.join(app, "splash.html"))
         settings["splash"] = settings["splash"].merge("html" => "splash.html")
       end
+      if (image = @config.splash_image_path)
+        picture = Image.read(File.binread(image))
+        File.binwrite(File.join(app, "splash.png"), (picture.width > 512 ? picture.resize(512, 512 * picture.height / picture.width) : picture).to_png)
+        settings["splash"] = settings["splash"].merge("image" => "splash.png")
+      end
+      # With werb's own colours the launch screen is the system's background
+      # (white, black in dark mode): the splash page shows the same through itself.
+      settings["splash"] = (settings["splash"] || {}).merge("system" => "on") if @config.splash != false && art.default_launch_colors?
       settings
     end
 
@@ -114,7 +140,7 @@ module Werb
         "MinimumOSVersion" => MINIMUM, "LSRequiresIPhoneOS" => true, "UIDeviceFamily" => [1, 2],
         "UIRequiredDeviceCapabilities" => ["arm64"],
         # An app with no launch screen is drawn letterboxed, at the size of an old iPhone.
-        "UILaunchScreen" => background && IOS.actool? ? { "UIColorName" => "LaunchBackground" } : {},
+        "UILaunchScreen" => @launch || {},
         # RubySceneDelegate is made at run time by shell/mobile_ios.rb.
         "UIApplicationSceneManifest" => {
           "UIApplicationSupportsMultipleScenes" => false,
@@ -127,68 +153,88 @@ module Werb
       }
       info["NSHumanReadableCopyright"] = @config.copyright if @config.copyright
       # iOS refuses plain http unless the app says it means it.
-      info["NSAppTransportSecurity"] = { "NSAllowsLocalNetworking" => true, "NSAllowsArbitraryLoadsInWebContent" => true } if url.start_with?("http://")
+      # A development build may also reach a server on this computer; a release may not.
+      if url.start_with?("http://")
+        info["NSAppTransportSecurity"] = release? ? { "NSAllowsArbitraryLoadsInWebContent" => true } : { "NSAllowsLocalNetworking" => true, "NSAllowsArbitraryLoadsInWebContent" => true }
+      end
       info
     end
 
-    # The icon and the launch colour, compiled into the form iOS reads
-    # (Assets.car) by Xcode's actool. Answers what that adds to Info.plist.
-    def assets(app)
-      icon = @config.icon_for("ios") || @config.icon_path
-      return {} unless icon || background
-      return loose_icons(app, icon) unless IOS.actool?
+    # Every size of the icon iOS asks an app for, in points and scales, by
+    # the name iOS finds it under. iPhone: home screen 60, Spotlight 40,
+    # Settings 29, notifications 20. iPad: 76 and 83.5 as well.
+    ICONS = { "AppIcon20x20" => [[20, 2], [20, 3]], "AppIcon29x29" => [[29, 2], [29, 3]], "AppIcon40x40" => [[40, 2], [40, 3]],
+              "AppIcon60x60" => [[60, 2], [60, 3]], "AppIcon76x76" => [[76, 2, "~ipad"]], "AppIcon83.5x83.5" => [[83.5, 2, "~ipad"]] }.freeze
 
+    # Puts the icon and the launch image into the app, made here in Ruby
+    # from app.icon and app.splash. Answers what they add to Info.plist.
+    def assets(app)
+      @launch = launch_screen(app)
+      return {} unless (icon = art.icon)
+
+      # iOS allows no transparency in icons: the icon is laid over its background colour.
+      flat = icon.opaque? ? icon : icon.over(art.icon_background)
+      ICONS.each do |name, sizes|
+        sizes.each { |points, scale, device| File.binwrite(File.join(app, "#{name}@#{scale}x#{device}.png"), flat.resize((points * scale).round).to_png(alpha: false)) }
+      end
+      plist = { "CFBundleIcons" => { "CFBundlePrimaryIcon" => { "CFBundleIconFiles" => %w[AppIcon20x20 AppIcon29x29 AppIcon40x40 AppIcon60x60] } },
+                "CFBundleIcons~ipad" => { "CFBundlePrimaryIcon" => { "CFBundleIconFiles" => ICONS.keys } } }
+      return plist unless IOS.actool?
+
+      # The App Store also asks for the icon in Xcode's compiled form
+      # (Assets.car), with the 1024-pixel image it shows in the store. Only
+      # Xcode's actool writes that form, so it is added where Xcode is installed.
       Dir.mktmpdir do |dir|
         catalog = File.join(dir, "Assets.xcassets")
-        FileUtils.mkdir_p(catalog)
+        set = File.join(catalog, "AppIcon.appiconset")
+        FileUtils.mkdir_p(set)
         File.write(File.join(catalog, "Contents.json"), JSON.generate("info" => { "author" => "xcode", "version" => 1 }))
-        arguments = []
-        if icon
-          set = File.join(catalog, "AppIcon.appiconset")
-          FileUtils.mkdir_p(set)
-          # One 1024-pixel image, opaque: iOS makes every other size from it.
-          run("sips", "-s", "format", "png", "-z", "1024", "1024", icon, "--out", File.join(set, "icon.png"))
-          File.write(File.join(set, "Contents.json"), JSON.generate(
-            "images" => [{ "filename" => "icon.png", "idiom" => "universal", "platform" => "ios", "size" => "1024x1024" }],
-            "info" => { "author" => "xcode", "version" => 1 }))
-          arguments += %w[--app-icon AppIcon]
-        end
-        if background
-          set = File.join(catalog, "LaunchBackground.colorset")
-          FileUtils.mkdir_p(set)
-          red, green, blue = background.delete_prefix("#").scan(/../).map { "0x#{_1.upcase}" }
-          File.write(File.join(set, "Contents.json"), JSON.generate(
-            "colors" => [{ "idiom" => "universal", "color" => { "color-space" => "srgb", "components" => { "red" => red, "green" => green, "blue" => blue, "alpha" => "1.000" } } }],
-            "info" => { "author" => "xcode", "version" => 1 }))
-        end
+        File.binwrite(File.join(set, "icon.png"), flat.resize(1024).to_png(alpha: false))
+        File.write(File.join(set, "Contents.json"), JSON.generate(
+          "images" => [{ "filename" => "icon.png", "idiom" => "universal", "platform" => "ios", "size" => "1024x1024" }],
+          "info" => { "author" => "xcode", "version" => 1 }))
         partial = File.join(dir, "partial.plist")
-        run("xcrun", "actool", catalog, "--compile", app, "--platform", simulator? ? "iphonesimulator" : "iphoneos",
+        compiled = File.join(dir, "compiled")
+        FileUtils.mkdir_p(compiled)
+        run("xcrun", "actool", catalog, "--compile", compiled, "--platform", simulator? ? "iphonesimulator" : "iphoneos",
             "--minimum-deployment-target", MINIMUM, "--target-device", "iphone", "--target-device", "ipad",
-            "--output-partial-info-plist", partial, "--output-format", "human-readable-text", *arguments)
-        added, = Open3.capture2("plutil", "-convert", "json", "-o", "-", partial)
-        JSON.parse(added)
+            "--output-partial-info-plist", partial, "--output-format", "human-readable-text", "--app-icon", "AppIcon")
+        FileUtils.cp(File.join(compiled, "Assets.car"), app)
       end
+      plist.each_value { _1["CFBundlePrimaryIcon"]["CFBundleIconName"] = "AppIcon" }
+      plist
     end
 
     # Whether Xcode's asset compiler is on this Mac (WERB_NO_ACTOOL: act as if not).
     def self.actool? = !ENV["WERB_NO_ACTOOL"] && system("xcrun", "--find", "actool", out: File::NULL, err: File::NULL)
 
-    # Without Xcode: the icon as plain images inside the app, which iPhones
-    # show on the home screen. (The App Store also wants the compiled form,
-    # so a build for the store needs Xcode installed.)
-    def loose_icons(app, icon)
-      return {} unless icon
+    # The launch screen: what iOS shows from the tap on the icon until the
+    # runtime has drawn. iOS takes it from Info.plist (UILaunchScreen): an
+    # image, centred and never scaled. With werb's own colours that is the
+    # splash image alone, on the system's background. With a colour from
+    # app.splash it is one large image of that colour with the splash image
+    # in its middle, larger than any screen, so the colour fills them all.
+    def launch_screen(app)
+      image = art.launch_image(192) # 96 points, as on the splash page
+      if art.default_launch_colors?
+        return {} unless image
 
-      { "AppIcon60x60@2x.png" => 120, "AppIcon60x60@3x.png" => 180, "AppIcon76x76@2x~ipad.png" => 152, "AppIcon83.5x83.5@2x~ipad.png" => 167 }.each do |name, size|
-        run("sips", "-s", "format", "png", "-z", size.to_s, size.to_s, icon, "--out", File.join(app, name))
+        File.binwrite(File.join(app, "WerbLaunch@2x.png"), image.to_png)
+      else
+        color = art.launch_background
+        canvas = 2732 # 1366 points: the long side of the largest iPad
+        File.binwrite(File.join(app, "WerbLaunch@2x.png"), (image ? image.centered_on(canvas, color: color) : Image.solid(canvas, canvas, color)).to_png(alpha: false))
       end
-      { "CFBundleIcons" => { "CFBundlePrimaryIcon" => { "CFBundleIconFiles" => %w[AppIcon60x60] } },
-        "CFBundleIcons~ipad" => { "CFBundlePrimaryIcon" => { "CFBundleIconFiles" => %w[AppIcon60x60 AppIcon76x76 AppIcon83.5x83.5] } } }
+      { "UIImageName" => "WerbLaunch" }
     end
 
     # Signs the app for iPhones with the developer's own Apple identity and
     # provisioning profile (app.ios identity: ..., profile: ... in werb.rb).
     def sign(app)
+      # identity: "-" signs "ad hoc": no account and no profile. Such an app
+      # runs on no iPhone, but it shows that everything up to signing holds.
+      return run("codesign", "--force", "--sign", "-", "--generate-entitlement-der", app) if signing["identity"] == "-"
+
       profile = signing["profile"] or raise Error, "#{CONFIG_PATH}: app.ios needs profile: (the .mobileprovision from your Apple Developer account) beside identity:."
       profile = File.expand_path(profile, @config.root)
       raise Error, "#{CONFIG_PATH}: app.ios profile was not found: #{signing["profile"]}." unless File.file?(profile)
@@ -207,14 +253,11 @@ module Werb
     end
 
     # The form iPhones install and App Store Connect accepts: a zip holding Payload/<Name>.app.
-    def ipa(app)
-      FileUtils.mkdir_p(@dist)
-      destination = File.join(@dist, "#{@config.name}-#{@config.version}-ios.ipa")
-      FileUtils.rm_f(destination)
+    def ipa(app, destination)
       Dir.mktmpdir do |dir|
         FileUtils.mkdir_p(File.join(dir, "Payload"))
         FileUtils.cp_r(app, File.join(dir, "Payload"), preserve: true)
-        run("ditto", "-c", "-k", "--keepParent", File.join(dir, "Payload"), destination)
+        run("ditto", "-c", "-k", "--norsrc", "--noextattr", "--keepParent", File.join(dir, "Payload"), destination)
       end
       destination
     end
