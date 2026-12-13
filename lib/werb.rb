@@ -228,7 +228,7 @@ module Werb
       return server if server
 
       lock = File.join(root, "Gemfile.lock")
-      gems = File.file?(lock) ? File.read(lock) : ""
+      gems = File.file?(lock) ? File.binread(lock) : ""
       if File.file?(File.join(root, "bin/rails")) then "bin/rails server -b 127.0.0.1 -p %{port}"
       elsif File.file?(File.join(root, "config.ru"))
         gems.match?(/^    rackup /) || !gems.match?(/^    puma /) ? "bundle exec rackup -o 127.0.0.1 -p %{port}" : "bundle exec puma -b tcp://127.0.0.1:%{port}"
@@ -324,12 +324,12 @@ module Werb
     # bundled app from working, named before anything is built.
     def validate_rails_bundle!
       production = File.join(root, "config/environments/production.rb")
-      if File.file?(production) && File.read(production).match?(/^\s*config\.(assume_ssl|force_ssl)\s*=\s*true\b/)
+      if File.file?(production) && File.binread(production).match?(/^\s*config\.(assume_ssl|force_ssl)\s*=\s*true\b/)
         raise Error, "config/environments/production.rb turns on force_ssl or assume_ssl, but a bundled app is served on the user's own computer, over http. " \
                      "Write them as:\n  config.assume_ssl = ENV[\"WERB_DATA\"].nil?\n  config.force_ssl = ENV[\"WERB_DATA\"].nil?"
       end
       database = File.join(root, "config/database.yml")
-      if File.file?(database) && File.read(database).include?("sqlite3") && !File.read(database).include?("WERB_DATA")
+      if File.file?(database) && File.binread(database).include?("sqlite3") && !File.binread(database).include?("WERB_DATA")
         raise Error, "config/database.yml must keep the production database in the user's data folder, which a bundled app is given as WERB_DATA " \
                      "(the app's own folder is read-only). Under production, write:\n  database: <%= File.join(ENV.fetch(\"WERB_DATA\", \"storage\"), \"production.sqlite3\") %>"
       end

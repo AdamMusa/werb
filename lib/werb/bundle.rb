@@ -109,7 +109,7 @@ module Werb
     end
 
     def rails_assets?
-      File.file?(File.join(@app, "bin/rails")) && File.directory?(File.join(@app, "app/assets")) && File.read(File.join(@app, "Gemfile.lock")).match?(/^    (propshaft|sprockets-rails|sprockets) /)
+      File.file?(File.join(@app, "bin/rails")) && File.directory?(File.join(@app, "app/assets")) && File.binread(File.join(@app, "Gemfile.lock")).match?(/^    (propshaft|sprockets-rails|sprockets) /)
     end
 
     # A Rails app serves compiled assets in production; they are compiled in
