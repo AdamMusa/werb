@@ -77,6 +77,10 @@ module Werb
 
           #{start}
 
+          # To ship the app itself instead, with its server, Ruby, gems and
+          # database inside, so that it runs with no network (README: Bundled apps):
+          # app.bundle true
+
           app.identifier = #{"com.example.#{name.downcase.gsub(/[^a-z0-9]+/, "")}".inspect}
           app.version = "1.0.0"
 

@@ -157,7 +157,10 @@ module Werb
       # distribution's) name its folders, which do not exist elsewhere. An
       # empty file stands in, so that the bundled Ruby looks for no other.
       # (Ruby for Windows needs its own: it is written to run from any folder.)
-      File.write(File.join(library, "rubygems/defaults/operating_system.rb"), "# Left empty by werb: this Ruby lives inside an app.\n") unless windows?
+      unless windows?
+        FileUtils.mkdir_p(File.join(library, "rubygems/defaults"))
+        File.write(File.join(library, "rubygems/defaults/operating_system.rb"), "# Left empty by werb: this Ruby lives inside an app.\n")
+      end
       architecture = File.join(@ruby, library_folders[1])
       Bundle.copy_tree(config["archdir"], architecture) { |relative, _| relative.end_with?(".a", ".o") } unless File.file?(File.join(architecture, "rbconfig.rb"))
       # Ruby for Windows keeps a part of itself in site_ruby.
@@ -269,6 +272,12 @@ module Werb
           FileUtils.cp(path, File.join(lib, name))
           File.chmod(0o755, File.join(lib, name))
         end
+      end
+      # Debugging symbols are most of a Ruby built from source (its library
+      # alone is 21 MB with them, 4 MB without). Where the system has `strip`,
+      # they are left behind; what the programs need to find each other stays.
+      if ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).any? { File.executable?(File.join(_1, "strip")) }
+        binaries(ELF).each { system("strip", "--strip-unneeded", _1, out: File::NULL, err: File::NULL) }
       end
       loose = binaries(ELF).to_h do |binary|
         [binary, Bundle.linux_loads(binary, lib).reject { |name, path| name.match?(LINUX_SYSTEM) || path.to_s.start_with?("#{@folder}/") }.keys]
