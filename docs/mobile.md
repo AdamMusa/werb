@@ -136,6 +136,13 @@ into `build/`. For Android the shell is a library (`--ext-init werb_boot
 "first page shown". The `mobile` job of `.github/workflows/build-shells.yml`
 does the same on GitHub (written, not yet run there).
 
+## How it compares
+
+[benchmarks/MOBILE_RESULTS.md](../benchmarks/MOBILE_RESULTS.md): werb beside Swift,
+Kotlin, Flutter, React Native, Tauri and Ruflet, each showing the same page
+in the iOS Simulator and an Android emulator (size, time to page, memory,
+what must be installed).
+
 ## One thing to decide: how Ruby calls JNI
 
 **Every source file is still Ruby, but one of them holds fourteen machine
