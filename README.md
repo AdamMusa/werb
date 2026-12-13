@@ -119,16 +119,43 @@ rotation so that network swings fall on every tool alike.
 
 ### werb against the rest, at a glance
 
-| Compared with | werb is smaller | werb is faster | werb uses less memory |
-|---|---:|---:|---:|
-| Electron | **564×** | **1.53×** | **1.48×** |
-| Ruflet | **177×** | **1.46×** | **1.41×** |
-| Flutter | **83×** | **1.42×** | **1.11×** |
-| Tauri 2 | **6.9×** | **1.12×** | **1.03×** |
-| Rust (wry + tao) | **1.6×** | **1.30×** | **1.04×** |
+| Compared with | werb is smaller | werb builds faster | werb starts faster | werb uses less memory |
+|---|---:|---:|---:|---:|
+| Electron | **564×** | **14×** | **1.53×** | **1.48×** |
+| Ruflet | **177×** | **450×** ¹ | **1.46×** | **1.41×** |
+| Flutter | **83×** | **265×** | **1.42×** | **1.11×** |
+| Tauri 2 | **6.9×** | **556×** | **1.12×** | **1.03×** |
+| Rust (wry + tao) | **1.6×** | **132×** | **1.30×** | **1.04×** |
 
-*Smaller*: size of the app. *Faster*: launch to page loaded. *Less memory*:
-the app with its web engine. The full numbers follow.
+*Smaller*: size of the app. *Builds faster*: from source to a runnable app.
+*Starts faster*: launch to page loaded. *Less memory*: the app with its web
+engine. The full numbers follow.
+
+### Build time
+
+| | Build the app | Compared with werb | Make the installer (.dmg) |
+|---|---:|---:|---:|
+| **werb** | **0.13 s** | baseline | **5.2 s** |
+| Electron | 1.8 s | 14× slower | no command of its own |
+| Rust (wry + tao) | 17.2 s | 132× slower | no command of its own |
+| Flutter | 34.4 s | 265× slower | no command of its own |
+| Ruflet | 58.5 s ¹ | 450× slower | no command of its own |
+| Tauri 2 | 72.3 s | 556× slower | failed here ³ |
+
+*Build the app*: a build from scratch to a runnable app, with every tool's
+dependencies already downloaded. Werb's is the median of three; the others
+were timed once. *Make the installer*: the tool's own command for a disk image.
+
+Werb is in a different class here because it compiles nothing on your
+machine: its runtime was compiled ahead of time and ships in the gem, so a
+build is a copy, a settings file and an icon. Rust, Tauri, Flutter and Ruflet
+compile your app's shell from source each time. Electron is quick for the same
+reason werb is (it copies a prebuilt program), but that program is 264 MB.
+Nearly all of werb's 5 seconds for the installer is macOS's own disk image
+tool; `werb dist --zip` takes under a second.
+
+³ `tauri build --bundles dmg` ran for 162 s and then stopped: its script
+drives Finder to lay out the disk image, and Finder did not answer.
 
 ### Footprint
 
@@ -176,7 +203,8 @@ Ruflet add their own engine's memory on top, and Electron pays for carrying a
 whole browser.
 
 ¹ Ruflet 0.0.23 did not build as published on this toolchain and needed local
-patches; its row is not reproducible from the released gems alone.<br>
+patches; its row is not reproducible from the released gems alone. Its build
+time counts only the Flutter step, so the real figure is higher.<br>
 ² Werb asks macOS's allocator to favour memory over speed (`MallocSpaceEfficient`),
 which takes its own process from 26 MB to 24 MB. This was added after the
 six-tool run and measured the same way, five runs; the last column is from the

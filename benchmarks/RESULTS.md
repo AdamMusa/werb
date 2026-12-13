@@ -28,6 +28,24 @@ Afterwards werb gained `MallocSpaceEfficient=1` in its macOS `Info.plist`
 app process 24.4 MB median (24.1–25.2), against 26.2 MB before. Run directly
 with the variable set, three runs each: 26.9 MB without, 24.7 MB with.
 
+## Build time (2026-12-13)
+
+From scratch to a runnable app, dependencies already downloaded, same Mac.
+
+| Tool | Command | Seconds |
+| --- | --- | ---: |
+| werb | `werb build` | 0.15, 0.13, 0.13 |
+| werb, with installer | `werb dist` (.dmg) | 5.16, 4.14, 5.15 |
+| Electron | `electron-packager` after removing `dist/` | 1.8 |
+| Rust (wry + tao) | `cargo clean`, then `cargo build --release` and bundling | 17.18 |
+| Flutter | `build/` removed, then `flutter build macos --release` | 34.4 |
+| Ruflet | `build/client/build` removed, then the Flutter step only | 58.51 |
+| Tauri | `cargo clean`, then `tauri build --bundles app` | 72.27 |
+| Tauri, with installer | `tauri build --bundles dmg` | failed after 162 s: "Finder got an error: AppleEvent timed out" |
+
+One run each except werb. Ruflet's figure leaves out everything `ruflet build`
+does before Flutter, which could not be re-run cleanly here.
+
 ---
 
 # Desktop shell benchmark: one window showing https://alkimist.dev/
