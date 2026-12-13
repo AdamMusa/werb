@@ -11,6 +11,7 @@ module ObjC
   ffi_cflags "-framework Cocoa -framework WebKit -Wl,-dead_strip"
 
   ffi_struct :Rect, [[:x, :double], [:y, :double], [:w, :double], [:h, :double]]
+  ffi_struct :Point, [[:x, :double], [:y, :double]]
   ffi_struct :Flag, [[:value, :int8]]
 
   ffi_func :objc_getClass, [:str], :ptr
@@ -23,10 +24,12 @@ module ObjC
   ffi_callback :event2, [:ptr, :ptr, :ptr, :ptr], :void
   ffi_callback :event4, [:ptr, :ptr, :ptr, :ptr, :ptr, :ptr], :void
   ffi_callback :question1, [:ptr, :ptr, :ptr], :bool
+  ffi_callback :answer4, [:ptr, :ptr, :ptr, :ptr, :ptr, :ptr], :ptr
   attach_function :add_event1, :class_addMethod, [:pointer, :pointer, :event1, :string], :bool
   attach_function :add_event2, :class_addMethod, [:pointer, :pointer, :event2, :string], :bool
   attach_function :add_event4, :class_addMethod, [:pointer, :pointer, :event4, :string], :bool
   attach_function :add_question1, :class_addMethod, [:pointer, :pointer, :question1, :string], :bool
+  attach_function :add_answer4, :class_addMethod, [:pointer, :pointer, :answer4, :string], :bool
 
   # One entry per shape of message: Objective-C has a single "send" function
   # whose arguments depend on the message.
@@ -41,6 +44,7 @@ module ObjC
   attach_function :msg_long, :objc_msgSend, [:pointer, :pointer], :long
   attach_function :msg_window, :objc_msgSend, [:pointer, :pointer, :Rect, :long, :long, :bool], :pointer
   attach_function :msg_rect_p, :objc_msgSend, [:pointer, :pointer, :Rect, :pointer], :pointer
+  attach_function :msg_point, :objc_msgSend, [:pointer, :pointer, :Point], :Point
   attach_function :msg_timer, :objc_msgSend, [:pointer, :pointer, :double, :pointer, :pointer, :pointer, :bool], :pointer
 end
 
@@ -87,8 +91,131 @@ def page_finished(shell, command, webview, navigation)
 end
 
 def title_changed(shell, command, key_path, object, change, context)
-  title = ruby_string(ObjC.msg($webview, selector("title")))
-  ObjC.msg_p($window, selector("setTitle:"), ns_string(title.empty? ? $app_name : title))
+  return if object == nil
+
+  window = ObjC.msg(object, selector("window"))
+  return if window == nil
+
+  title = ruby_string(ObjC.msg(object, selector("title")))
+  ObjC.msg_p(window, selector("setTitle:"), ns_string(title.empty? ? $app_name : title))
+end
+
+def load_url_in(webview, url)
+  address = ObjC.msg_p(objc_class("NSURL"), selector("URLWithString:"), ns_string(url))
+  return if address == nil
+
+  ObjC.msg_p(webview, selector("loadRequest:"), ObjC.msg_p(objc_class("NSURLRequest"), selector("requestWithURL:"), address))
+end
+
+# Creates a window holding a WKWebView with the given configuration.
+def make_window(configuration)
+  frame = ObjC.Rect_new
+  ObjC.Rect_set_w(frame, $window_width)
+  ObjC.Rect_set_h(frame, $window_height)
+  # 15 = titled, closable, miniaturisable, resizable; 2 = buffered.
+  window = ObjC.msg_window(ObjC.msg(objc_class("NSWindow"), selector("alloc")), selector("initWithContentRect:styleMask:backing:defer:"), frame, 15, 2, false)
+  ObjC.msg_p(window, selector("setTitle:"), ns_string($app_name))
+  ObjC.msg_l(window, selector("setReleasedWhenClosed:"), 0)
+  ObjC.msg_p(window, selector("setTabbingIdentifier:"), ns_string($app_name))
+  ObjC.msg_p(window, selector("setDelegate:"), $shell)
+
+  webview = ObjC.msg_rect_p(ObjC.msg(objc_class("WKWebView"), selector("alloc")), selector("initWithFrame:configuration:"), frame, configuration)
+  ObjC.msg_p(webview, selector("setNavigationDelegate:"), $shell)
+  ObjC.msg_p(webview, selector("setUIDelegate:"), $shell)
+  ObjC.msg_pplp(webview, selector("addObserver:forKeyPath:options:context:"), $shell, ns_string("title"), 0, nil)
+  ObjC.msg_p(window, selector("setContentView:"), webview)
+  $windows << window
+  window
+end
+
+def cascade_window(window, parent)
+  if parent != nil
+    point = ObjC.msg_point(parent, selector("cascadeTopLeftFromPoint:"), ObjC.Point_new)
+    ObjC.msg_point(window, selector("cascadeTopLeftFromPoint:"), point)
+  else
+    ObjC.msg(window, selector("center"))
+  end
+end
+
+def new_window(shell, command, sender)
+  return if $app_url.empty?
+
+  parent = ObjC.msg($app, selector("keyWindow"))
+  window = make_window($configuration)
+  cascade_window(window, parent)
+  load_url_in(ObjC.msg(window, selector("contentView")), $app_url)
+  ObjC.msg_p(window, selector("makeKeyAndOrderFront:"), nil)
+end
+
+def new_tab(shell, command, sender)
+  return if $app_url.empty?
+
+  parent = ObjC.msg($app, selector("keyWindow"))
+  window = make_window($configuration)
+  if parent != nil
+    # 1 = NSWindowAbove: place the new tab beside the active one.
+    ObjC.msg_pl(parent, selector("addTabbedWindow:ordered:"), window, 1)
+  else
+    ObjC.msg(window, selector("center"))
+  end
+  load_url_in(ObjC.msg(window, selector("contentView")), $app_url)
+  ObjC.msg_p(window, selector("makeKeyAndOrderFront:"), nil)
+end
+
+def select_tab(shell, command, sender)
+  return if sender == nil
+
+  window = ObjC.msg($app, selector("keyWindow"))
+  return if window == nil
+
+  group = ObjC.msg(window, selector("tabGroup"))
+  return if group == nil
+
+  tabs = ObjC.msg(group, selector("windows"))
+  return if tabs == nil
+
+  count = ObjC.msg_long(tabs, selector("count"))
+  return if count <= 0
+
+  tag = ObjC.msg_long(sender, selector("tag"))
+  index = tag == 9 ? count - 1 : tag - 1
+  return if index < 0 || index >= count
+
+  target = ObjC.msg_l(tabs, selector("objectAtIndex:"), index)
+  ObjC.msg_p(group, selector("setSelectedWindow:"), target) if target != nil
+end
+
+# Opens target=_blank links and window.open() as a tab of the opener's window.
+# WebKit requires the configuration it hands in so window.opener works, and loads the page itself.
+def open_popup(shell, command, webview, configuration, action, features)
+  window = make_window(configuration)
+  parent = ObjC.msg(webview, selector("window"))
+  if parent != nil
+    ObjC.msg_pl(parent, selector("addTabbedWindow:ordered:"), window, 1)
+  else
+    ObjC.msg(window, selector("center"))
+  end
+  ObjC.msg_p(window, selector("makeKeyAndOrderFront:"), nil)
+  ObjC.msg(window, selector("contentView"))
+end
+
+def page_closed(shell, command, webview)
+  return if webview == nil
+
+  window = ObjC.msg(webview, selector("window"))
+  ObjC.msg_p(window, selector("performClose:"), nil) if window != nil
+end
+
+# Stop scripts and media in closed tabs, since windows are kept alive with setReleasedWhenClosed: NO.
+def window_will_close(shell, command, notification)
+  window = ObjC.msg(notification, selector("object"))
+  return if window == nil
+
+  webview = ObjC.msg(window, selector("contentView"))
+  return if webview == nil
+
+  ObjC.msg(webview, selector("stopLoading"))
+  load_url_in(webview, "about:blank")
 end
 
 def quit_when_window_closes(shell, command, application) = true
@@ -137,24 +264,40 @@ def menu_item(menu, title, action, key)
   ObjC.msg_ppp(menu, selector("addItemWithTitle:action:keyEquivalent:"), ns_string(title), selector(action), ns_string(key))
 end
 
-# Quit, plus the Edit menu: without it Cmd+C, Cmd+V and Cmd+A do nothing in a web view.
+def submenu(parent, title)
+  item = ObjC.msg_ppp(parent, selector("addItemWithTitle:action:keyEquivalent:"), ns_string(title), nil, ns_string(""))
+  menu = ObjC.msg_p(ObjC.msg(objc_class("NSMenu"), selector("alloc")), selector("initWithTitle:"), ns_string(title))
+  ObjC.msg_p(item, selector("setSubmenu:"), menu)
+  menu
+end
+
+# Standard macOS menus: Edit enables Cmd+C/V/A, File opens windows and tabs,
+# and registering Window lets macOS add the tab bar and window items itself.
 def build_menu(app)
   bar = ObjC.msg(objc_class("NSMenu"), selector("new"))
-  app_item = ObjC.msg_ppp(bar, selector("addItemWithTitle:action:keyEquivalent:"), ns_string(""), nil, ns_string(""))
-  app_menu = ObjC.msg(objc_class("NSMenu"), selector("new"))
+  app_menu = submenu(bar, "")
   menu_item(app_menu, "Hide #{$app_name}", "hide:", "h")
   menu_item(app_menu, "Quit #{$app_name}", "terminate:", "q")
-  ObjC.msg_p(app_item, selector("setSubmenu:"), app_menu)
-  edit_item = ObjC.msg_ppp(bar, selector("addItemWithTitle:action:keyEquivalent:"), ns_string("Edit"), nil, ns_string(""))
-  edit = ObjC.msg_p(ObjC.msg(objc_class("NSMenu"), selector("alloc")), selector("initWithTitle:"), ns_string("Edit"))
+  file = submenu(bar, "File")
+  menu_item(file, "New Window", "newWindow:", "n")
+  menu_item(file, "New Tab", "newTab:", "t")
+  menu_item(file, "Close", "performClose:", "w")
+  edit = submenu(bar, "Edit")
   menu_item(edit, "Undo", "undo:", "z")
   menu_item(edit, "Redo", "redo:", "Z")
   menu_item(edit, "Cut", "cut:", "x")
   menu_item(edit, "Copy", "copy:", "c")
   menu_item(edit, "Paste", "paste:", "v")
   menu_item(edit, "Select All", "selectAll:", "a")
-  ObjC.msg_p(edit_item, selector("setSubmenu:"), edit)
+  windows = submenu(bar, "Window")
+  menu_item(windows, "Minimize", "performMiniaturize:", "m")
+  tabs = submenu(windows, "Select Tab")
+  (1..9).each do |n|
+    item = menu_item(tabs, n == 9 ? "Last Tab" : "Tab #{n}", "selectTab:", n.to_s)
+    ObjC.msg_l(item, selector("setTag:"), n)
+  end
   ObjC.msg_p(app, selector("setMainMenu:"), bar)
+  ObjC.msg_p(app, selector("setWindowsMenu:"), windows)
 end
 
 module Desktop
@@ -172,6 +315,13 @@ module Desktop
     ObjC.add_event1(shell_class, selector("pollServer:"), method(:poll_server), "v@:@")
     ObjC.add_event4(shell_class, selector("webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:"), method(:page_alert), "v@:@@@@?")
     ObjC.add_event4(shell_class, selector("webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:"), method(:page_confirm), "v@:@@@@?")
+    ObjC.add_answer4(shell_class, selector("webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:"), method(:open_popup), "@@:@@@@")
+    ObjC.add_event1(shell_class, selector("webViewDidClose:"), method(:page_closed), "v@:@")
+    ObjC.add_event1(shell_class, selector("windowWillClose:"), method(:window_will_close), "v@:@")
+    ObjC.add_event1(shell_class, selector("newWindow:"), method(:new_window), "v@:@")
+    ObjC.add_event1(shell_class, selector("newTab:"), method(:new_tab), "v@:@")
+    ObjC.add_event1(shell_class, selector("newWindowForTab:"), method(:new_tab), "v@:@")
+    ObjC.add_event1(shell_class, selector("selectTab:"), method(:select_tab), "v@:@")
     ObjC.objc_registerClassPair(shell_class)
     $shell = ObjC.msg(shell_class, selector("new"))
     ObjC.msg_p($app, selector("setDelegate:"), $shell)
@@ -185,21 +335,14 @@ module Desktop
       ObjC.msg_p($app, selector("setApplicationIconImage:"), image) if image != nil
     end
 
-    frame = ObjC.Rect_new
-    ObjC.Rect_set_w(frame, width.to_f)
-    ObjC.Rect_set_h(frame, height.to_f)
-    # 15 = titled, closable, miniaturisable, resizable; 2 = buffered.
-    $window = ObjC.msg_window(ObjC.msg(objc_class("NSWindow"), selector("alloc")), selector("initWithContentRect:styleMask:backing:defer:"), frame, 15, 2, false)
-    ObjC.msg_p($window, selector("setTitle:"), ns_string(title))
-    ObjC.msg_l($window, selector("setReleasedWhenClosed:"), 0)
+    $window_width = width.to_f
+    $window_height = height.to_f
+    $windows = []
+    # Shared across every window the app opens so cookies and logins stay in sync.
+    $configuration = ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new"))
+    $window = make_window($configuration)
+    $webview = ObjC.msg($window, selector("contentView"))
     ObjC.msg($window, selector("center"))
-
-    configuration = ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new"))
-    $webview = ObjC.msg_rect_p(ObjC.msg(objc_class("WKWebView"), selector("alloc")), selector("initWithFrame:configuration:"), frame, configuration)
-    ObjC.msg_p($webview, selector("setNavigationDelegate:"), $shell)
-    ObjC.msg_p($webview, selector("setUIDelegate:"), $shell)
-    ObjC.msg_pplp($webview, selector("addObserver:forKeyPath:options:context:"), $shell, ns_string("title"), 0, nil)
-    ObjC.msg_p($window, selector("setContentView:"), $webview)
     load_html(splash_html)
     ObjC.msg_p($window, selector("makeKeyAndOrderFront:"), nil)
     ObjC.msg_l($app, selector("activateIgnoringOtherApps:"), 1)
@@ -207,8 +350,7 @@ module Desktop
   end
 
   def self.load_url(url)
-    address = ObjC.msg_p(objc_class("NSURL"), selector("URLWithString:"), ns_string(url))
-    ObjC.msg_p($webview, selector("loadRequest:"), ObjC.msg_p(objc_class("NSURLRequest"), selector("requestWithURL:"), address))
+    load_url_in($webview, url)
   end
 
   def self.load_html(html)

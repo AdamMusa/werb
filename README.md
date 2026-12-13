@@ -74,6 +74,9 @@ packages the result. Everything further down this page is optional.
 - **Ready to hand out.** `.dmg` for macOS, a Setup program for Windows,
   `.deb` / `.rpm` / `.tar.gz` for Linux.
 - **Your app stays as it is.** Same views, CSS, JavaScript and Turbo.
+- **Native macOS tabs and windows.** On macOS, Cmd+N opens a new window, Cmd+T
+  opens a new tab, Cmd+1 to 9 switch tabs, and links that open a new window
+  (`target="_blank"`, `window.open`) open as tabs.
 
 ## Quick start
 
