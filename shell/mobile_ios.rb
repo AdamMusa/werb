@@ -62,6 +62,7 @@ module ObjC
   attach_function :msg, :objc_msgSend, [:pointer, :pointer], :pointer
   attach_function :msg_p, :objc_msgSend, [:pointer, :pointer, :pointer], :pointer
   attach_function :msg_pp, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer], :pointer
+  attach_function :msg_pppp, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer, :pointer, :pointer], :pointer
   attach_function :msg_ppp, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer, :pointer], :pointer
   attach_function :msg_ppl_p, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer, :long], :pointer
   attach_function :msg_s, :objc_msgSend, [:pointer, :pointer, :string], :pointer
@@ -250,6 +251,8 @@ def page_color_changed(delegate, command, key_path, object, change, context)
   return unless $requested
 
   ObjC.msg_p($root_view, selector("setBackgroundColor:"), ObjC.msg($webview, selector("underPageBackgroundColor")))
+  # The clock and the battery must stay readable on the new colour.
+  ObjC.msg($controller, selector("setNeedsStatusBarAppearanceUpdate"))
 end
 
 # No network, or the server is away: say so, with a way to try again.
@@ -429,11 +432,15 @@ def refresh_pulled(delegate, command, control)
 end
 
 # 0 = chosen by iOS from light or dark mode, 1 = light text, 3 = dark text.
+# Left to werb, the text is chosen to be readable on the colour behind it.
 def status_bar_style(controller, command)
   return 1 if $status_bar == "light"
   return 3 if $status_bar == "dark"
+  return 0 if $root_view == nil
 
-  0
+  red, green, blue, alpha = ObjC.Rect_new, ObjC.Rect_new, ObjC.Rect_new, ObjC.Rect_new
+  ObjC.msg_pppp(ObjC.msg($root_view, selector("backgroundColor")), selector("getRed:green:blue:alpha:"), red, green, blue, alpha)
+  ObjC.Rect_get_x(red) * 299 + ObjC.Rect_get_x(green) * 587 + ObjC.Rect_get_x(blue) * 114 < 500 ? 1 : 3
 end
 
 def status_bar_hidden(controller, command) = $status_bar == "hidden"

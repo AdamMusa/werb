@@ -10,7 +10,8 @@
 # JNI is a table of functions reached through a pointer, and Spinel can only
 # call functions that have a name. The bridge between the two is `CALLER`
 # below: fourteen arm64 instructions that Ruby writes into memory once, which
-# call the function at an address. It is the one place where this file is
+# call the function at an address (`CALLER_X86_64` is the same for Intel and
+# AMD processors). It is the one place where this file is
 # not plain Ruby calling named functions (docs/mobile.md says what else
 # could stand there).
 #
@@ -171,6 +172,25 @@ CALLER = [
   0xd65f03c0  # ret
 ].freeze
 
+# The same for x86_64 (emulators on Intel and AMD computers, a few tablets),
+# as bytes: there the record arrives in rdi.
+CALLER_X86_64 = [
+  0x53,                   # push rbx                 keep the caller's rbx (and the stack even)
+  0x48, 0x89, 0xfb,       # mov rbx, rdi             rbx = the record
+  0x48, 0x8b, 0x03,       # mov rax, [rbx]           the function
+  0x48, 0x8b, 0x7b, 0x08, # mov rdi, [rbx + 8]       its arguments
+  0x48, 0x8b, 0x73, 0x10, # mov rsi, [rbx + 16]
+  0x48, 0x8b, 0x53, 0x18, # mov rdx, [rbx + 24]
+  0x48, 0x8b, 0x4b, 0x20, # mov rcx, [rbx + 32]
+  0x4c, 0x8b, 0x43, 0x28, # mov r8, [rbx + 40]
+  0x4c, 0x8b, 0x4b, 0x30, # mov r9, [rbx + 48]
+  0xff, 0xd0,             # call rax                 call it
+  0x48, 0x89, 0x43, 0x38, # mov [rbx + 56], rax      its answer
+  0x31, 0xc0,             # xor eax, eax
+  0x5b,                   # pop rbx
+  0xc3                    # ret
+].freeze
+
 $booted = false
 $caller = nil
 $record = nil
@@ -233,9 +253,9 @@ def call_with(function, first, second, third, fourth, place, number)
 end
 
 def prepare_caller
-  size = CALLER.size * 4
+  code = RUBY_PLATFORM.include?("x86_64") ? CALLER_X86_64.pack("C*") : CALLER.pack("V*")
   page = Droid.mmap(nil, 4096, 3, 0x22, -1, 0) # readable and writable, private, not a file
-  Droid.memcpy(page, CALLER.pack("V*"), size)
+  Droid.memcpy(page, code, code.bytesize)
   Droid.mprotect(page, 4096, 5) # readable and runnable, no longer writable
   $caller = page
   $record = Droid.calloc(1, 96)
@@ -416,7 +436,7 @@ def color_number(hex)
   0xff000000 | hex[1, 6].to_i(16)
 end
 
-def dark?(hex)
+def dark_color?(hex)
   red = hex[1, 2].to_i(16)
   green = hex[3, 2].to_i(16)
   blue = hex[5, 2].to_i(16)
@@ -786,7 +806,7 @@ module Desktop
     if color_number(background) != -1
       number0(color_number(background))
       java_void(frame, "setBackgroundColor", "(I)V")
-      status_bar = dark?(background) ? "light" : "dark" if status_bar.empty?
+      status_bar = dark_color?(background) ? "light" : "dark" if status_bar.empty?
     end
     # With no colour asked for, the bars show the theme's: white, near-black in dark mode.
     status_bar = dark? ? "light" : "dark" if status_bar.empty?

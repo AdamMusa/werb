@@ -192,26 +192,28 @@ end
 ANDROID_MINIMUM = 24 # Android 7
 
 namespace :shell do
-  desc "Build the Android shell: libwerb.so for arm64 phones and emulators (needs the Android NDK)"
+  desc "Build the Android shells: libwerb.so for arm64 (phones) and x86_64 (emulators on Intel and AMD); needs the Android NDK"
   task :android do
-    name, tools = "android-arm64", android_ndk
-    compiler = ["#{tools}/aarch64-linux-android#{ANDROID_MINIMUM}-clang"]
-    runtime = spinel_runtime(name, compiler, archiver: "#{tools}/llvm-ar", flags: %w[-fPIC -D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__])
-    # (That definition lets the runtime name functions newer than Android 7, such as
-    # the ones behind Exception#backtrace; the shell does not call them.)
-    generated = "build/#{name}/mobile_gen.c"
-    # A library, not a program: Android loads it and calls Shell.created, after
-    # which werb_boot runs what a program would have run at its start.
-    sh SPINEL, "shell/mobile.rb", "-O", "z", "--gc=none", "--cc=#{compiler.join(" ")}", "-c", "--force",
-       "--ext-init", "werb_boot", "--ext-entry", "Shell.created", "-o", generated
-    output = "shells/#{name}/werb"
-    FileUtils.mkdir_p(File.dirname(output))
-    sh(*compiler, *%w[-Os -Wno-all -fPIC -D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__ -ffunction-sections -fdata-sections -ffp-contract=off -DSP_INT_OVERFLOW_MODE_RAISE],
-       "-I#{SPINEL_HOME}/lib", "-I#{SPINEL_HOME}/lib/regexp", generated, runtime,
-       *%w[-shared -Wl,-soname,libwerb.so -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,-z,max-page-size=16384 -landroid -llog -lm],
-       "-o", output)
-    sh "#{tools}/llvm-strip", "--strip-unneeded", output
-    puts "#{output}: #{File.size(output)} bytes"
+    tools = android_ndk
+    { "android-arm64" => "aarch64", "android-x86_64" => "x86_64" }.each do |name, processor|
+      compiler = ["#{tools}/#{processor}-linux-android#{ANDROID_MINIMUM}-clang"]
+      # (The definition lets the runtime name functions newer than Android 7, such as
+      # the ones behind Exception#backtrace; the shell does not call them.)
+      runtime = spinel_runtime(name, compiler, archiver: "#{tools}/llvm-ar", flags: %w[-fPIC -D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__])
+      generated = "build/#{name}/mobile_gen.c"
+      # A library, not a program: Android loads it and calls Shell.created, after
+      # which werb_boot runs what a program would have run at its start.
+      sh SPINEL, "shell/mobile.rb", "-O", "z", "--gc=none", "--cc=#{compiler.join(" ")}", "-c", "--force",
+         "--ext-init", "werb_boot", "--ext-entry", "Shell.created", "-o", generated
+      output = "shells/#{name}/werb"
+      FileUtils.mkdir_p(File.dirname(output))
+      sh(*compiler, *%w[-Os -Wno-all -fPIC -D__ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__ -ffunction-sections -fdata-sections -ffp-contract=off -DSP_INT_OVERFLOW_MODE_RAISE],
+         "-I#{SPINEL_HOME}/lib", "-I#{SPINEL_HOME}/lib/regexp", generated, runtime,
+         *%w[-shared -Wl,-soname,libwerb.so -Wl,--exclude-libs,ALL -Wl,--gc-sections -Wl,-z,max-page-size=16384 -landroid -llog -lm],
+         "-o", output)
+      sh "#{tools}/llvm-strip", "--strip-unneeded", output
+      puts "#{output}: #{File.size(output)} bytes"
+    end
   end
 end
 
@@ -267,5 +269,122 @@ namespace :smoke do
       system(*adb, "shell", "am", "force-stop", "dev.werb.sample")
       abort "The Android app did not show a page." unless shown
     end
+  end
+end
+
+# One sample project for the phone package checks: a werb.rb with an icon,
+# a version and a build number, signed with a throwaway key made here
+# (in the temporary folder, gone with it).
+def in_release_sample
+  require "tmpdir"
+  require "openssl"
+  $LOAD_PATH.unshift(File.expand_path("lib")) unless $LOAD_PATH.include?(File.expand_path("lib"))
+  require "werb"
+  require "werb/image"
+  Dir.mktmpdir do |dir|
+    File.binwrite("#{dir}/icon.png", Werb::Image.solid(512, 512, "#cc2233").to_png)
+    key = OpenSSL::PKey::RSA.new(2048)
+    certificate = OpenSSL::X509::Certificate.new
+    certificate.version, certificate.serial = 2, 1
+    certificate.subject = certificate.issuer = OpenSSL::X509::Name.parse("/CN=werb package check")
+    certificate.public_key, certificate.not_before, certificate.not_after = key.public_key, Time.now - 60, Time.now + 86_400
+    certificate.sign(key, OpenSSL::Digest.new("SHA256"))
+    File.binwrite("#{dir}/throwaway.p12", OpenSSL::PKCS12.create("throwaway", "release", key, certificate).to_der)
+    File.write("#{dir}/werb.rb", <<~RUBY)
+      Werb.configure do |app|
+        app.name = "Werb Sample"
+        app.url = "https://example.com"
+        app.identifier = "dev.werb.sample"
+        app.version = "1.2.3"
+        app.icon "icon.png", background: "#0b1020"
+        app.splash background: "#0b1020", color: "#ffffff"
+        app.mobile build: 45
+        app.android keystore: "throwaway.p12", password: "throwaway"
+        app.ios identity: "-" # ad hoc: proves the signing step; a real identity signs for iPhones
+      end
+    RUBY
+    Dir.chdir(dir) { yield dir }
+  end
+end
+
+namespace :packages do
+  desc "From one werb.rb: build and package for Android, install the release .apk on the emulator or phone, and check its page: rake packages:android[serial]"
+  task :android, [:serial] do |_, args|
+    require "tmpdir"
+    werb = [RbConfig.ruby, File.expand_path("exe/werb")]
+    home = { "WERB_HOME" => File.join(ENV["RUNNER_TEMP"] || Dir.tmpdir, "werb-package-check"), "WERB_DEBUG" => "1" }
+    adb = ["adb", *(args[:serial] ? ["-s", args[:serial]] : [])]
+    in_release_sample do
+      sh home, *werb, "build", "android" # the development build
+      sh home, *werb, "dist", "android"  # the release
+      apk = "dist/Werb Sample-1.2.3-android.apk"
+      abort "No release .apk was made." unless File.exist?(apk)
+      system(*adb, "uninstall", "dev.werb.sample", out: File::NULL, err: File::NULL)
+      sh(*adb, "install", apk)
+      package = IO.popen([*adb, "shell", "dumpsys", "package", "dev.werb.sample"], &:read)
+      abort "The installed app is not version 1.2.3, build 45." unless package.include?("versionName=1.2.3") && package.include?("versionCode=45")
+      abort "The release can be debugged." if package[/pkgFlags=\[[^\]]*\]/].to_s.include?("DEBUGGABLE")
+      system(*adb, "shell", "setprop", "debug.werb", "1")
+      system(*adb, "logcat", "-c")
+      sh(*adb, "shell", "am", "start", "-n", "dev.werb.sample/werb.Screen")
+      shown = page_shown? { IO.popen([*adb, "logcat", "-d", "-s", "werb"], &:read) }
+      puts IO.popen([*adb, "logcat", "-d", "-s", "werb"], &:read)
+      FileUtils.mkdir_p(home["WERB_HOME"])
+      File.binwrite(File.join(home["WERB_HOME"], "android-release.png"), IO.popen([*adb, "exec-out", "screencap", "-p"], &:read))
+      puts IO.popen([*adb, "logcat", "-d", "-t", "300"], &:read).lines.grep(/dev\.werb\.sample|AndroidRuntime|Fatal signal|DEBUG/).last(40) unless shown
+      system(*adb, "shell", "am", "force-stop", "dev.werb.sample")
+      abort "The Android release did not show a page." unless shown
+      puts "Android: dist/#{File.basename(apk)} installed, version 1.2.3 (45), not debuggable, page shown."
+    end
+  end
+
+  desc "From one werb.rb: build and package for iOS, check the .ipa, install the release in the Simulator and check its page: rake packages:ios[simulator]"
+  task :ios, [:simulator] do |_, args|
+    require "tmpdir"
+    werb = [RbConfig.ruby, File.expand_path("exe/werb")]
+    home = { "WERB_HOME" => File.join(ENV["RUNNER_TEMP"] || Dir.tmpdir, "werb-package-check"), "WERB_DEBUG" => "1" }
+    in_release_sample do
+      require "werb/ios"
+      sh home, *werb, "build", "ios", "ios-simulator" # the development builds
+      sh home, *werb, "dist", "ios"                   # the release for iPhones
+      sh home, *werb, "dist", "ios-simulator"         # the release for the Simulator
+
+      # For iPhones: the .ipa's layout and its signature (ad hoc here).
+      ipa = "dist/Werb Sample-1.2.3-ios.ipa"
+      abort "No .ipa was made." unless File.exist?(ipa)
+      sh "ditto", "-x", "-k", ipa, "ipa"
+      app = "ipa/Payload/Werb Sample.app"
+      abort "The .ipa does not hold Payload/Werb Sample.app." unless File.exist?("#{app}/Info.plist") && File.exist?("#{app}/WerbSample")
+      sh "codesign", "--verify", "--strict", app
+      info = IO.popen(["plutil", "-convert", "json", "-o", "-", "#{app}/Info.plist"], &:read)
+      abort "The .ipa is not version 1.2.3, build 45, for iPhones." unless info.include?('"CFBundleShortVersionString":"1.2.3"') && info.include?('"CFBundleVersion":"45"') && info.include?("iPhoneOS")
+      abort "The release allows plain http to this computer." if info.include?("NSAllowsLocalNetworking")
+      abort "The .ipa has no icons or launch image." unless File.exist?("#{app}/AppIcon60x60@3x.png") && File.exist?("#{app}/WerbLaunch@2x.png")
+      puts "iOS: #{ipa} holds a signed (ad hoc) app, version 1.2.3 (45), with icons and launch image. A real iPhone needs your identity and profile."
+
+      # The Simulator: the release from dist/, unzipped, installed and started.
+      sh "ditto", "-x", "-k", "dist/Werb Sample-1.2.3-ios-simulator.zip", "simulator"
+      device = Werb::Simulator.pick(args[:simulator])
+      Werb::Simulator.boot(device)
+      device = device["udid"]
+      system("xcrun", "simctl", "uninstall", device, "dev.werb.sample", out: File::NULL, err: File::NULL)
+      sh "xcrun", "simctl", "install", device, "simulator/Werb Sample.app"
+      runner = Process.spawn({ "SIMCTL_CHILD_WERB_DEBUG" => "1" }, "xcrun", "simctl", "launch", "--console-pty", device, "dev.werb.sample", out: "trace.log", err: [:child, :out])
+      shown = page_shown? { File.read("trace.log") }
+      puts File.read("trace.log").lines.grep(/\[shell\]/)
+      FileUtils.mkdir_p(home["WERB_HOME"])
+      system("xcrun", "simctl", "io", device, "screenshot", File.join(home["WERB_HOME"], "ios-release.png"), out: File::NULL, err: File::NULL)
+      system("xcrun", "simctl", "terminate", device, "dev.werb.sample")
+      Process.wait(runner)
+      abort "The iOS release did not show a page in the Simulator." unless shown
+      puts "iOS Simulator: dist/Werb Sample-1.2.3-ios-simulator.zip installed, page shown."
+    end
+  end
+
+  desc "Both of the above: rake packages:mobile[simulator,serial]"
+  task :mobile, [:simulator, :serial] do |_, args|
+    Rake::Task["packages:android"].invoke(args[:serial])
+    Rake::Task["packages:ios"].invoke(args[:simulator])
+    puts "Packages (mobile): OK"
   end
 end

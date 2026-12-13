@@ -629,7 +629,7 @@ class WerbTest < Minitest::Test
       apk = File.binread(result[:app])
       files, = apk_files(apk)
       densities = %w[mdpi hdpi xhdpi xxhdpi xxxhdpi]
-      assert_equal (%w[AndroidManifest.xml assets/icon.png assets/werb.conf classes.dex lib/arm64-v8a/libwerb.so res/drawable-xxhdpi/splash_image.png
+      assert_equal (%w[AndroidManifest.xml assets/icon.png assets/werb.conf classes.dex lib/arm64-v8a/libwerb.so lib/x86_64/libwerb.so res/drawable-xxhdpi/splash_image.png
                        res/mipmap-anydpi-v26/icon.xml resources.arsc] + densities.flat_map { %W[res/mipmap-#{_1}/icon.png res/mipmap-#{_1}/icon_foreground.png] }).sort, files.keys.sort
       # The launcher icon in every density (48 dp), and the layer of the adaptive icon (108 dp) with the artwork inside its safe middle.
       densities.zip([48, 72, 96, 144, 192], [108, 162, 216, 324, 432]).each do |density, legacy, layer|
@@ -656,6 +656,7 @@ class WerbTest < Minitest::Test
       # Android runs the library straight from the .apk: stored, and on a 16 KB boundary.
       assert files["lib/arm64-v8a/libwerb.so"][2]
       assert_equal 0, files["lib/arm64-v8a/libwerb.so"][1] % 16_384
+      assert_equal [0, File.binread(Werb.shell_path("android-x86_64"))], [files["lib/x86_64/libwerb.so"][1] % 16_384, files["lib/x86_64/libwerb.so"][0]]
       assert_equal 0, files["resources.arsc"][1] % 4
       manifest = files["AndroidManifest.xml"][0]
       assert_equal [0x0003, 8, manifest.bytesize], manifest.unpack("vvV")

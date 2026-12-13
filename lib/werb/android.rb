@@ -340,7 +340,11 @@ module Werb
       entries << ["assets/splash.html", File.binread(html), nil] if html
       # Declarations only, written by lib/werb/dex.rb: their methods are Ruby, in libwerb.so.
       entries << ["classes.dex", Dex.write, nil]
-      entries << ["lib/#{ABI.fetch(@platform)}/libwerb.so", File.binread(Werb.shell(@platform)), 16_384]
+      # One .apk for every processor there is a runtime for: phones (arm64), and
+      # the emulators of Intel and AMD computers (x86_64).
+      Werb.shell(@platform)
+      ABI.each { |platform, abi| entries << ["lib/#{abi}/libwerb.so", File.binread(Werb.shell_path(platform)), 16_384] if File.file?(Werb.shell_path(platform)) }
+      entries
     end
 
     def art = @art ||= Art.new(@config, "android")
