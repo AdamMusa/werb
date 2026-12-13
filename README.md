@@ -551,8 +551,10 @@ first start, which also creates its databases).
   every program and compiled gem is linked to. A gem that looks a library up
   only when it runs (ruby-vips looking for libvips, for example) will find it
   on your computer and not on your user's.
-- **A Linux app runs on systems as new as the one that built it** (the C
-  library is the system's own). Build on the oldest release you support.
+- **The app runs on systems as new as the one that built it.** On Linux the
+  C library is the system's own; on macOS the Ruby you bundle was built for a
+  macOS version and up (Homebrew's, for the one you are on). Build on the
+  oldest release you support.
 - **macOS needs Apple's command line tools** on the build machine (`otool`,
   `install_name_tool`, `codesign`), which compiling gems needs anyway.
 - **Windows Setup unpacks with the `tar` that is part of Windows 10 and 11**,
