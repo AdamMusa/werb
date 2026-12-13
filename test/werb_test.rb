@@ -8,6 +8,10 @@ require "werb"
 require "werb/builder"
 require "werb/cli"
 require "werb/dex"
+require "werb/apple"
+
+# Tests never sign with whatever Apple identity the computer running them has.
+ENV["WERB_SIGN"] = "off"
 
 class WerbTest < Minitest::Test
   ROOT = File.expand_path("..", __dir__)
@@ -772,4 +776,69 @@ class WerbTest < Minitest::Test
       assert system(RbConfig.ruby, "-c", file, out: File::NULL, err: File::NULL), "#{file} is not valid Ruby"
     end
   end
+
+  def apple_profile(name:, app_id:, kind:, certificate: "CERT-A", expires: "2099-01-01T00:00:00Z")
+    <<~XML
+      <plist><dict>
+        <key>DeveloperCertificates</key><array><data>#{[certificate].pack("m0")}</data></array>
+        <key>Entitlements</key><dict>
+          <key>application-identifier</key><string>#{app_id}</string>
+          <key>get-task-allow</key><#{kind == :development}/>
+        </dict>
+        <key>ExpirationDate</key><date>#{expires}</date>
+        <key>Name</key><string>#{name}</string>
+        <key>Platform</key><array><string>iOS</string></array>
+        #{"<key>ProvisionedDevices</key><array><string>0000</string></array>" unless kind == :app_store}
+        <key>TeamIdentifier</key><array><string>TEAM123456</string></array>
+        <key>UUID</key><string>uuid-#{name}</string>
+      </dict></plist>
+    XML
+  end
+
+  def test_apple_identity_and_profile_are_found_for_the_app
+    hash = Digest::SHA1.hexdigest("CERT-A").upcase
+    identities = Werb::Apple.parse_identities(<<~TEXT)
+        1) #{hash} "Apple Development: Ada Lovelace (AAAAAAAAAA)"
+        2) #{"B" * 40} "Developer ID Application: Ada Lovelace (TEAM123456)"
+           2 valid identities found
+    TEXT
+    assert_equal ["Apple Development", "Developer ID Application"], identities.map(&:kind)
+    assert_equal "Developer ID Application: Ada Lovelace (TEAM123456)", Werb::Apple.developer_id(identities: identities).name
+    assert_nil Werb::Apple.developer_id(identities: identities, team: "OTHER")
+    twice = identities + [Werb::Apple::Identity.new("C" * 40, "Developer ID Application: Other (OTHER12345)")]
+    assert_match(/more than one Developer ID/, assert_raises(Werb::Error) { Werb::Apple.developer_id(identities: twice) }.message)
+
+    any = Werb::Apple.parse_profile(apple_profile(name: "Any app", app_id: "TEAM123456.*", kind: :development), "any")
+    own = Werb::Apple.parse_profile(apple_profile(name: "Whale dev", app_id: "TEAM123456.com.example.whale", kind: :development), "own")
+    store = Werb::Apple.parse_profile(apple_profile(name: "Whale store", app_id: "TEAM123456.com.example.whale", kind: :app_store), "store")
+    foreign = Werb::Apple.parse_profile(apple_profile(name: "Foreign store", app_id: "TEAM123456.com.example.whale", kind: :app_store, certificate: "CERT-Z"), "foreign")
+    old = Werb::Apple.parse_profile(apple_profile(name: "Old", app_id: "TEAM123456.com.example.whale", kind: :app_store, expires: "2001-01-01T00:00:00Z"), "old")
+    assert_equal %i[development development app_store], [any, own, store].map(&:kind)
+    assert_equal "TEAM123456", any.team
+    assert any.covers?("com.example.anything")
+    refute own.covers?("com.example.other")
+    assert old.expired?
+
+    pick = ->(profiles, release:, identifier: "com.example.whale") { Werb::Apple.ios_signing(identifier, release: release, identities: identities, profiles: profiles)&.last&.name }
+    # A release takes the App Store profile; a development build the development one made for the app.
+    assert_equal "Whale store", pick.call([any, own, store, old, foreign], release: true)
+    assert_equal "Whale dev", pick.call([any, own, store], release: false)
+    # With no profile made for the app, the one for any app serves, also for a release.
+    assert_equal "Any app", pick.call([any, old, foreign], release: true, identifier: "com.example.new")
+    # A profile whose certificate is not in the keychain, or that has run out, is no use.
+    assert_nil pick.call([old, foreign], release: true)
+    assert_match(/need a certificate that is not in the keychain/, Werb::Apple.ios_missing("com.example.whale", identities: identities, profiles: [foreign]))
+    assert_match(/no provisioning profile on this Mac covers com.example.new/, Werb::Apple.ios_missing("com.example.new", identities: identities, profiles: [own]))
+    assert_match(/no code signing identity/, Werb::Apple.ios_missing("com.example.new", identities: [], profiles: [own]))
+  end
+
+  def test_signing_settings_are_checked
+    Dir.mktmpdir do |dir|
+      File.write("#{dir}/werb.rb", %(Werb.configure do |app|\n  app.url = "https://example.com"\n  app.macos notarise: "werb"\nend\n))
+      assert_match(/app.macos does not know notarise/, assert_raises(Werb::Error) { Dir.chdir(dir) { Werb::Config.load.validate! } }.message)
+      File.write("#{dir}/werb.rb", %(Werb.configure do |app|\n  app.url = "https://example.com"\n  app.macos identity: "Developer ID Application: A (T)", notarize: "werb"\n  app.ios team: "T"\nend\n))
+      assert Dir.chdir(dir) { Werb::Config.load.validate! }
+    end
+  end
+
 end

@@ -29,14 +29,16 @@ in the terminal for iOS, in `adb logcat -s werb` for Android.
 
 | | `werb build`, `werb dev`, `werb preview` | `werb dist` |
 |---|---|---|
-| Signed with | Android: a debug key werb makes (`~/.werb/android-debug.pem`). iOS Simulator: ad hoc. iPhone: not signed | Android: your key (`app.android keystore:`). iOS: your identity and profile (`app.ios`) |
+| Signed with | Android: a debug key werb makes (`~/.werb/android-debug.pem`). iOS Simulator: ad hoc. iPhone: the development identity and profile found on your Mac | Android: your key (`app.android keystore:`). iOS: the identity and profile found on your Mac (App Store profile first), or the ones `app.ios` names |
 | Can be debugged | yes (Android `debuggable`) | no |
 | Plain http to this computer | allowed, for `werb dev` | refused: `app.url` must be the deployed address; no cleartext unless `app.url` itself is http |
 | Version and build number | from werb.rb | from werb.rb (`app.version`, `app.mobile build:`) |
 | Where | `build/<system>/` | `dist/`, named `Name-1.2.3-android.apk`, `-android.aab`, `-ios.ipa`, `-ios-simulator.zip` |
 
-`werb dist ios` without `app.ios identity:` still makes an .ipa, named
-`-ios-unsigned.ipa`, and says so. `werb dist android` without a keystore
+`werb dist ios` signs with what it finds on your Mac: a provisioning profile
+that covers `app.identifier` and whose certificate is in your keychain (see
+Signing in the README). When nothing fits it still makes an .ipa, named
+`-ios-unsigned.ipa`, and says why. `werb dist android` without a keystore
 stops with the line to add to werb.rb.
 
 ## Settings
@@ -152,7 +154,7 @@ background, in-app purchases.
 | `werb dev android`, `werb preview android` | `adb` (Android SDK platform-tools) and an emulator or a phone with USB debugging. |
 | `werb build ios`, `werb dist ios` | A Mac (`codesign` and `ditto` are part of macOS). Xcode only for the App Store icon (above). |
 | `werb dev ios`, `werb preview ios` | A Mac with Apple Silicon, and Xcode (the Simulator is part of it). |
-| An iPhone, TestFlight, the App Store | Your Apple Developer membership: a signing identity in your keychain and a provisioning profile for `app.identifier`. Set `app.ios identity:` and `profile:`. |
+| An iPhone, TestFlight, the App Store | Your Apple Developer membership: a signing identity in your keychain and a provisioning profile for `app.identifier`. werb finds them; `app.ios identity:` and `profile:` choose by hand. |
 | Handing out an .apk, Google Play | Your own key in a PKCS #12 keystore (`keytool -genkeypair -storetype PKCS12 -keystore release.p12 -alias release -keyalg RSA -keysize 2048 -validity 10000`). Set `app.android keystore:` and `password:`. Keep both out of the repository. |
 
 Nobody using werb installs Spinel, a C compiler, the NDK, Swift, Kotlin or
@@ -296,11 +298,12 @@ on GitHub's runners. Screenshots are in `docs/screenshots/`.
 
 ## What is not verified or not there
 
-- **A real iPhone, and real iOS signing.** `werb dist ios` copies the
-  profile, takes the entitlements from it and runs `codesign` with your
-  identity. Only the ad hoc identity has gone through that code; no Apple
-  team or profile was available. Uploading to App Store Connect is not part
-  of werb (Transporter takes the .ipa).
+- **A real iPhone.** `werb dist ios` found the development identity and the
+  profile for any app on the author's Mac, signed with them, and
+  `codesign --verify --strict` accepts the result with the right team and
+  app identifier. It has not been installed on a phone, an App Store
+  profile has not gone through, and uploading to App Store Connect is not
+  part of werb.
 - **The App Store icon without Xcode** (see Icons).
 - **A real Android phone.** Emulators only: Android 16 (arm64) and 14
   (x86_64). The manifest says Android 7 and up; nothing below 14 was run.

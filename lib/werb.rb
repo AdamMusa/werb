@@ -99,7 +99,7 @@ module Werb
 
     def initialize
       @window, @splash, @icons, @categories = {}, {}, {}, nil
-      @mobile, @ios, @android, @icon_art, @permissions = {}, {}, {}, {}, {}
+      @mobile, @ios, @android, @icon_art, @permissions, @macos = {}, {}, {}, {}, {}, {}
     end
 
     # app.icon = "public/icon.png"          one PNG, converted for every system
@@ -151,8 +151,18 @@ module Werb
     #   location, photos (saving pictures to the library, iOS).
     def permissions(**reasons) = @permissions.merge!(reasons.transform_keys(&:to_s))
 
+    # iOS apps are signed with the identity and provisioning profile werb finds
+    # on this Mac for app.identifier. To choose yourself:
+    # app.ios team: "TEAMID"                 when the Mac has profiles of several teams
     # app.ios identity: "Apple Distribution: Your Company (TEAMID)", profile: "ios/app.mobileprovision"
+    # app.ios sign: false                    leave it unsigned
     def ios(**options) = @ios.merge!(options.transform_keys(&:to_s))
+
+    # `werb dist macos` signs with the Developer ID in your keychain. To choose yourself:
+    # app.macos identity: "Developer ID Application: Your Company (TEAMID)"
+    # app.macos notarize: "werb"             a keychain profile from `xcrun notarytool store-credentials werb`
+    # app.macos sign: false                  ad hoc only
+    def macos(**options) = @macos.merge!(options.transform_keys(&:to_s))
 
     # app.android keystore: "android/release.p12", password: ENV["ANDROID_KEYSTORE_PASSWORD"]
     def android(**options) = @android.merge!(options.transform_keys(&:to_s))
@@ -161,7 +171,7 @@ module Werb
       { "name" => name, "url" => url, "server" => server, "identifier" => identifier, "version" => version, "icon" => icon,
         "description" => description, "publisher" => publisher, "email" => email, "license" => license,
         "homepage" => homepage, "categories" => @categories, "copyright" => copyright, "icons" => @icons, "icon_art" => @icon_art, "permissions" => @permissions,
-        "window" => @window, "splash" => @splash, "mobile" => @mobile, "ios" => @ios, "android" => @android }.reject { |_, value| value.nil? || value == {} }
+        "window" => @window, "splash" => @splash, "mobile" => @mobile, "ios" => @ios, "android" => @android, "macos" => @macos }.reject { |_, value| value.nil? || value == {} }
     end
   end
 
@@ -275,6 +285,10 @@ module Werb
       permissions.each do |name, reason|
         problem("app.permissions does not know #{name}: (it knows #{PERMISSIONS.join(", ")})") unless PERMISSIONS.include?(name)
         problem("app.permissions #{name}: needs the reason shown to the user, as text") if reason.to_s.strip.empty? || reason.to_s.match?(/[\r\n\0]/)
+      end
+      { "ios" => %w[identity profile team sign], "macos" => %w[identity team notarize sign] }.each do |system, known|
+        unknown = (data[system] || {}).keys - known
+        problem("app.#{system} does not know #{unknown.first}: (it knows #{known.join(", ")})") unless unknown.empty?
       end
       mobile = data["mobile"] || {}
       unknown = mobile.keys - %w[orientation status_bar background edge_to_edge pull_to_refresh build]

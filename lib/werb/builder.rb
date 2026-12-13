@@ -4,6 +4,7 @@ require "open3"
 require_relative "archive"
 require_relative "setup"
 require_relative "ios"
+require_relative "apple"
 require_relative "android"
 
 module Werb
@@ -50,8 +51,10 @@ module Werb
 
     # Something the developer should know about what was just built, or nil.
     def note
-      if @mobile.respond_to?(:unsigned?) && @mobile.unsigned?
-        "not signed, so no iPhone installs it yet: set app.ios identity: and profile: in #{CONFIG_PATH} (docs/mobile.md)."
+      if @mobile.respond_to?(:note) && @mobile.note
+        @mobile.note
+      elsif @note
+        @note
       elsif @mobile.respond_to?(:debug_signed?) && @mobile.debug_signed?
         "signed with a debug key: it installs on emulators and on your own phone. `werb dist android` signs it with your key (docs/mobile.md)."
       end
@@ -75,22 +78,62 @@ module Werb
       has_icon = write_icns(File.join(resources, "AppIcon.icns"))
       File.write(File.join(app, "Contents/Info.plist"), info_plist(executable, has_icon))
 
-      # Ad-hoc signature so macOS will run it on this machine. Distributing it
-      # to other people needs a Developer ID signature and notarization.
-      run("codesign", "--force", "--deep", "--sign", "-", app) if mac_host?
+      developer = sign_macos(app)
 
       base = "#{File.join(@dist, @config.name)}-#{@config.version}-#{@platform}"
       result = { app: app }
       @formats.each do |format|
         FileUtils.rm_f("#{base}.#{format}")
         case format
-        when "dmg" then result[:dmg] = disk_image(app, "#{base}.dmg")
+        when "dmg"
+          result[:dmg] = disk_image(app, "#{base}.dmg")
+          run("codesign", "--force", "--timestamp", "--sign", developer, result[:dmg]) if developer
         when "zip"
           mac_host? ? run("ditto", "-c", "-k", "--keepParent", app, "#{base}.zip") : Archive.zip(app, "#{base}.zip")
           result[:zip] = "#{base}.zip"
         end
       end
+      notarize(app, result) if developer
       result
+    end
+
+    def macos_signing = @config.data["macos"] || {}
+
+    # Signs the macOS app. `werb build` signs "ad hoc", which lets it run on
+    # this Mac. `werb dist` is for other people's Macs, so it signs with your
+    # Developer ID when the keychain has one (or app.macos identity: names
+    # one), with the hardened runtime and a timestamp, as notarization asks.
+    # Answers the Developer ID used, or nil.
+    def sign_macos(app)
+      return unless mac_host?
+
+      wanted = macos_signing["identity"]
+      developer = wanted unless wanted == "-"
+      if developer.nil? && wanted.nil? && !@formats.empty? && macos_signing["sign"] != false
+        found = Apple.developer_id(team: macos_signing["team"])
+        developer, name = found.hash, found.name if found
+      end
+      unless developer
+        run("codesign", "--force", "--deep", "--sign", "-", app)
+        @note = "signed ad hoc (no Developer ID in the keychain): it runs on this Mac; other Macs will warn before opening it. See Signing in the README." unless @formats.empty? || wanted || macos_signing["sign"] == false
+        return
+      end
+      run("codesign", "--force", "--options", "runtime", "--timestamp", "--sign", developer, app)
+      @note = "signed as #{name || developer}." + (macos_signing["notarize"] ? "" : " Not notarized: other Macs will still warn. Set app.macos notarize: to the name of a notarytool keychain profile (README, Signing).")
+      developer
+    end
+
+    # Sends each package to Apple's notary service and attaches the answer,
+    # so other Macs open the app without a warning. app.macos notarize: names
+    # a keychain profile made once with `xcrun notarytool store-credentials`.
+    def notarize(app, result)
+      profile = macos_signing["notarize"] or return
+      packages = result.slice(:dmg, :zip).values
+      packages.each do |package|
+        run("xcrun", "notarytool", "submit", package, "--keychain-profile", profile.to_s, "--wait")
+        run("xcrun", "stapler", "staple", package) if package.end_with?(".dmg")
+      end
+      @note = "signed and notarized by Apple (#{packages.map { File.basename(_1) }.join(", ")})." unless packages.empty?
     end
 
     # The usual macOS download: a disk image showing the app beside a

@@ -21,7 +21,7 @@ module Werb
         werb dev ios                              run this app in the iOS Simulator, served from this folder
         werb preview ios                          show the address from werb.rb in the iOS Simulator
         werb build ios                            assemble the iPhone app into build/ (ios-simulator: for the Simulator)
-        werb dist ios                             the release, as an .ipa (signed when app.ios identity: and profile: are set)
+        werb dist ios                             the release, as an .ipa (signed with the Apple identity and profile found on this Mac)
         werb dev ios --device "iPhone 17"         choose the simulator, by name or identifier
         werb dev android                          run this app on the connected Android emulator or phone (needs adb)
         werb preview android                      show the address from werb.rb there
@@ -118,7 +118,9 @@ module Werb
           # On phones (`werb dev ios`, `werb build android`, …; see docs/mobile.md).
           # app.mobile orientation: :portrait, status_bar: :light, background: "#0b1020"
           # app.permissions camera: "To scan receipts", location: "To find shops near you"
+          # Apple signing is found on your Mac. To choose yourself:
           # app.ios identity: "Apple Distribution: Your Company (TEAMID)", profile: "ios/app.mobileprovision"
+          # app.macos identity: "Developer ID Application: Your Company (TEAMID)", notarize: "werb"
           # app.android keystore: "android/release.p12", password: ENV["ANDROID_KEYSTORE_PASSWORD"]
         end
       RUBY
@@ -331,14 +333,15 @@ module Werb
       puts "", "Packages `werb dist` can make here:"
       host_mac = Werb.platform.start_with?("macos")
       { "macOS   .dmg" => host_mac ? tool("hdiutil") : "needs a Mac (elsewhere a macOS app is zipped)",
-        "macOS   signing" => host_mac ? tool("codesign") : "needs a Mac",
+        "macOS   signing" => host_mac ? (mobile_tool { Apple.developer_id }&.then { "ready: #{_1.name}" } || "ad hoc only: no Developer ID in the keychain (the app runs on this Mac; others warn)") : "needs a Mac",
         "Windows setup" => "ready: made by werb itself",
         "Linux   .deb" => "ready: made by werb itself",
         "Linux   .rpm" => tool("rpmbuild", "install rpm (apt install rpm · dnf install rpm-build · brew install rpm)"),
         "any     .zip .tar.gz" => "ready: made by werb itself",
         "Android .apk .aab" => "ready: made and signed by werb itself (your key: app.android keystore:)",
         "Android emulator/phone" => mobile_tool { Emulator.adb }&.then { "ready: uses #{_1}" } || "not available: `werb dev android` needs adb (Android SDK platform-tools); building does not",
-        "iOS     .app .ipa" => host_mac ? "#{tool("codesign")} (your identity: app.ios identity:, profile:)" : "needs a Mac",
+        "iOS     .app .ipa" => host_mac ? "ready: made by werb itself" : "needs a Mac",
+        "iOS     signing" => host_mac ? (mobile_tool { Apple.ios_signing(Config.load.identifier, release: true) }&.then { |identity, profile| "ready: #{identity.name}, profile #{profile.name.inspect}" } || "not found for this app: werb looks in the keychain and the profiles on this Mac (docs/mobile.md)") : "needs a Mac",
         "iOS     App Store icon" => host_mac ? (IOS.actool? ? "ready: uses Xcode's actool" : "not available: needs Xcode (without it the icon goes in as plain images)") : "needs a Mac",
         "iOS     Simulator" => host_mac && Kernel.system("xcrun", "--find", "simctl", out: File::NULL, err: File::NULL) ? "ready: uses Xcode's simctl" : "not available: needs a Mac with Xcode" }.each { |name, state| puts format("  %-24s %s", name, state) }
       puts "", "Settings:"

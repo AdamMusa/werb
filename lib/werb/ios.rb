@@ -4,6 +4,7 @@ require "open3"
 require "json"
 require_relative "archive"
 require_relative "art"
+require_relative "apple"
 
 module Werb
   # Assembles the iOS app: the shell (shells/ios-*/werb, Ruby compiled by
@@ -71,7 +72,7 @@ module Werb
 
         # The Simulator runs any app signed "ad hoc", which needs no account.
         run("codesign", "--force", "--sign", "-", app)
-      elsif signing["identity"]
+      elsif signer
         sign(app)
       end
       @formats.each do |format|
@@ -93,12 +94,52 @@ module Werb
     # a development build, which may also talk to a server on this computer.
     def release? = !@formats.empty?
 
-    # True when the iPhone build was left unsigned (no identity in werb.rb).
-    def unsigned? = !simulator? && !signing["identity"]
+    # True when the iPhone build was left unsigned: werb.rb names no
+    # identity and this Mac has none that fits (or app.ios sign: false).
+    def unsigned? = !simulator? && !signer
+
+    # What the developer should know about the signature, or nil.
+    def note
+      return if simulator?
+      return "not signed, so no iPhone installs it yet: #{@missing || "app.ios sign: false"}. Or name them in #{CONFIG_PATH}: app.ios identity: and profile: (docs/mobile.md)." unless signer
+      return if signer[:profile].nil?
+
+      profile = signer[:profile]
+      reach = { development: "installs on the devices registered in your Apple account", ad_hoc: "installs on the devices registered in your Apple account",
+                app_store: "for TestFlight and the App Store", enterprise: "installs on your organisation's devices" }[profile.kind]
+      text = "signed as #{signer[:name]} with the profile #{profile.name.inspect}: #{reach}."
+      text += " For the App Store, make an App Store profile for #{@config.identifier} at developer.apple.com and run this again." if release? && profile.kind == :development
+      text
+    end
 
     private
 
     def signing = @config.data["ios"] || {}
+
+    # Who signs the iPhone app: { identity:, name:, profile: }, or nil for
+    # nobody. werb.rb can name the identity and profile; when it does not,
+    # werb looks in the keychain and among the profiles on this Mac for a
+    # pair that fits app.identifier (app.ios team: picks among teams).
+    def signer
+      return @signer if defined?(@signer)
+
+      @signer =
+        if signing["sign"] == false then nil
+        elsif signing["identity"] == "-" then { identity: "-", name: "ad hoc" }
+        elsif signing["identity"]
+          file = signing["profile"] or raise Error, "#{CONFIG_PATH}: app.ios needs profile: (the .mobileprovision from your Apple Developer account) beside identity:."
+          file = File.expand_path(file, @config.root)
+          raise Error, "#{CONFIG_PATH}: app.ios profile was not found: #{signing["profile"]}." unless File.file?(file)
+
+          profile = Apple.read_profile(file) or raise Error, "#{CONFIG_PATH}: app.ios profile could not be read: #{signing["profile"]}."
+          { identity: signing["identity"], name: signing["identity"], profile: profile }
+        elsif (identity, profile = Apple.ios_signing(@config.identifier, release: release?, team: signing["team"]))
+          { identity: identity.hash, name: identity.name, profile: profile }
+        else
+          @missing = Apple.off? ? "looking for an Apple identity is switched off (WERB_SIGN)" : Apple.ios_missing(@config.identifier, team: signing["team"])
+          nil
+        end
+    end
     def mobile = @config.data["mobile"] || {}
     def url = @url || @config.url
 
@@ -232,27 +273,26 @@ module Werb
       { "UIImageName" => "WerbLaunch" }
     end
 
-    # Signs the app for iPhones with the developer's own Apple identity and
-    # provisioning profile (app.ios identity: ..., profile: ... in werb.rb).
+    # Signs the app for iPhones with the developer's Apple identity and
+    # provisioning profile (found on this Mac, or named in werb.rb).
     def sign(app)
       # identity: "-" signs "ad hoc": no account and no profile. Such an app
       # runs on no iPhone, but it shows that everything up to signing holds.
-      return run("codesign", "--force", "--sign", "-", "--generate-entitlement-der", app) if signing["identity"] == "-"
+      return run("codesign", "--force", "--sign", "-", "--generate-entitlement-der", app) if signer[:identity] == "-"
 
-      profile = signing["profile"] or raise Error, "#{CONFIG_PATH}: app.ios needs profile: (the .mobileprovision from your Apple Developer account) beside identity:."
-      profile = File.expand_path(profile, @config.root)
-      raise Error, "#{CONFIG_PATH}: app.ios profile was not found: #{signing["profile"]}." unless File.file?(profile)
-
-      FileUtils.cp(profile, File.join(app, "embedded.mobileprovision"))
+      profile = signer[:profile]
+      FileUtils.cp(profile.path, File.join(app, "embedded.mobileprovision"))
       Dir.mktmpdir do |dir|
         # The profile says what the app is entitled to; the signature must repeat it.
         decoded, entitlements = File.join(dir, "profile.plist"), File.join(dir, "entitlements.plist")
-        run("security", "cms", "-D", "-i", profile, "-o", decoded)
+        run("security", "cms", "-D", "-i", profile.path, "-o", decoded)
         text, status = Open3.capture2("/usr/libexec/PlistBuddy", "-x", "-c", "Print :Entitlements", decoded)
-        raise Error, "The provisioning profile has no entitlements: #{signing["profile"]}." unless status.success?
+        raise Error, "The provisioning profile has no entitlements: #{profile.path}." unless status.success?
 
+        # A profile for any app ("TEAM.*") is narrowed to this one.
+        text = text.sub(%r{(<key>application-identifier</key>\s*<string>)[^<]*\*(</string>)}) { "#{$1}#{profile.team}.#{@config.identifier}#{$2}" }
         File.write(entitlements, text)
-        run("codesign", "--force", "--sign", signing["identity"], "--entitlements", entitlements, "--generate-entitlement-der", app)
+        run("codesign", "--force", "--sign", signer[:identity], "--entitlements", entitlements, "--generate-entitlement-der", app)
       end
     end
 
