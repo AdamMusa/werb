@@ -55,20 +55,29 @@ ENV.update(
   # werb_watch.rb sits in the bundled Ruby's library: every Ruby process of
   # the app stops when the window's process is gone.
   "RUBYOPT" => "-rwerb_watch",
-  "PATH" => [bin, ENV["PATH"]].compact.join(File::PATH_SEPARATOR),
+  # the commands of the app's gems (rackup, puma, rake), then Ruby's own
+  "PATH" => [File.join(app, "vendor/bundle/ruby", RbConfig::CONFIG["ruby_version"], "bin"), bin, ENV["PATH"]].compact.join(File::PATH_SEPARATOR),
   "WERB_VERSION" => version
 )
 
-# The command as the bundled Ruby runs it: there is no `bundle` or `ruby`
-# command on the user's computer, and a script's first line may name a Ruby
-# that only the developer has.
+# The command as the bundled Ruby runs it. There is no `bundle` or `ruby`
+# command on the user's computer, a script's first line may name a Ruby that
+# only the developer has, and on Windows a gem's command is a .bat file that
+# would open a console window. So each form is turned into "this Ruby, that file":
+#
+#   bundle exec rackup -p 4000   →  ruby -rbundler/setup -S rackup -p 4000
+#   bin/rails server             →  ruby bin/rails server
+#   ruby setup.rb                →  ruby setup.rb
 command = lambda do |line|
   words = Shellwords.split(line.gsub("%{port}", port))
+  bundled = %w[bundle bundler].include?(words[0]) && words[1] == "exec" ? ["-rbundler/setup"] : []
+  words.shift(2) unless bundled.empty?
   first = words.shift.to_s
   script = File.join(app, first)
-  if first == "ruby" then [ruby, *words]
+  if first == "ruby" then [ruby, *bundled, *words]
+  elsif File.file?(script) && (first.end_with?(".rb") || File.open(script, &:gets).to_s.match?(/\A#!.*ruby/)) then [ruby, *bundled, script, *words]
+  elsif !bundled.empty? then [ruby, *bundled, "-S", first, *words]
   elsif File.file?(File.join(bin, first)) then [ruby, File.join(bin, first), *words]
-  elsif File.file?(script) && (first.end_with?(".rb") || File.open(script, &:gets).to_s.match?(/\A#!.*ruby/)) then [ruby, script, *words]
   else [first, *words]
   end
 end

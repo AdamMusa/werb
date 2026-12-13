@@ -260,7 +260,7 @@ module Werb
       lib = File.join(@ruby, "lib")
       FileUtils.mkdir_p(lib)
       binaries(ELF).each do |binary|
-        Bundle.linux_loads(binary).each do |name, path|
+        Bundle.linux_loads(binary, [lib, RbConfig::CONFIG["libdir"]].join(":")).each do |name, path|
           next if name.match?(LINUX_SYSTEM) || File.exist?(File.join(lib, name))
           raise Error, "#{binary.delete_prefix("#{@folder}/")} loads #{name}, which was not found on this computer, so the app would not run elsewhere." unless path && File.file?(path)
 

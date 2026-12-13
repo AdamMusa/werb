@@ -124,3 +124,26 @@ task :packages do
   end
   puts "Packages: OK"
 end
+
+desc "Package the bundled sample app (its server, Ruby and gems inside) for this system, as versions 1.0.0 and 1.1.0, into bundled-dist/"
+task "bundled:packages" do
+  require "tmpdir"
+  require_relative "test/bundled_sample"
+  werb = File.expand_path("exe/werb")
+  dist = File.expand_path("bundled-dist")
+  Dir.mktmpdir do |dir|
+    BundledSample.write(dir)
+    Dir.chdir(dir) do
+      # The lock file a developer would have; nothing is installed on this computer.
+      unbundled = defined?(Bundler) ? Bundler.unbundled_env : ENV.to_h
+      system(unbundled, "bundle lock", unsetenv_others: true) or abort "bundle lock failed"
+      %w[1.0.0 1.1.0].each { |version| sh({ "NOTES_VERSION" => version }, RbConfig.ruby, werb, "dist", "--dist", dist) }
+    end
+  end
+  Dir[File.join(dist, "*")].sort.each { |package| puts format("%-60s %.1f MB", File.basename(package), File.size(package) / 1_048_576.0) }
+end
+
+desc "Install the packages in bundled-dist/ as a user would and use the app: data must persist, nothing may be left running"
+task "bundled:journey" do
+  sh RbConfig.ruby, "test/bundled_journey.rb", "bundled-dist"
+end

@@ -134,11 +134,21 @@ begin
              else `lsof -a -p #{server.to_i} -d txt -Fn 2>/dev/null`.lines.select { |entry| entry.start_with?("n") }.map { |entry| entry[1..].strip }
              end
     loaded = loaded.select { |path| path.start_with?("/") }.uniq
-    foreign = loaded.reject { |path| path.start_with?("#{root}/", "/usr/lib/", "/usr/share/", "/System/", "/lib/", "/lib64/", "/private/var/db/", "/Library/Preferences/", "/dev/", "/memfd:", "#{data}/") }
+    foreign = loaded.reject { |path| !path.start_with?("#{root}/") && path.match?(%r{/(ruby|gems)/}) ? false : path.start_with?("#{root}/", "/usr/lib/", "/usr/share/", "/System/", "/lib/", "/lib64/", "/private/var/db/", "/Library/Preferences/", "/dev/", "/memfd:", "#{data}/") }
     check "everything it has loaded (#{loaded.size} files) is inside the app or part of the system", !loaded.empty? && foreign.empty?, foreign.first(5).join(" ")
-    listeners = `lsof -nP -a -p #{server.to_i} -iTCP -sTCP:LISTEN 2>/dev/null`.lines.drop(1).map { |entry| entry.split[8] }
-    check "it listens on 127.0.0.1 only", listeners.all? { |address| address.to_s.start_with?("127.0.0.1:") }, listeners.join(" ") unless listeners.empty?
   end
+
+  # Only this computer may reach the server: every address it listens on must be 127.0.0.1.
+  listeners = if File.exist?("/proc/net/tcp")
+                %w[/proc/net/tcp /proc/net/tcp6].select { |table| File.exist?(table) }.flat_map do |table|
+                  File.readlines(table).drop(1).map(&:split).select { |row| row[3] == "0A" && row[1].split(":").last.to_i(16) == port }.map { |row| row[1].split(":").first }
+                end.map { |address| address == "0100007F" ? "127.0.0.1" : address }
+              elsif WINDOWS
+                `netstat -an -p TCP`.lines.map(&:split).select { |row| row.last == "LISTENING" && row[1].to_s.end_with?(":#{port}") }.map { |row| row[1].sub(/:\d+\z/, "") }
+              else
+                `lsof -nP -iTCP:#{port} -sTCP:LISTEN 2>/dev/null`.lines.drop(1).map { |entry| entry.split[8].to_s.sub(/:\d+\z/, "") }
+              end
+  check "it listens on 127.0.0.1 only", !listeners.empty? && listeners.uniq == ["127.0.0.1"], listeners.uniq.join(" ")
 
   list = -> { http.call(Net::HTTP::Get.new(options[:list])).body }
   before = list.call
