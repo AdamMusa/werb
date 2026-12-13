@@ -14,6 +14,11 @@ module ObjC
   ffi_cflags "-framework UIKit -framework WebKit -framework Foundation -Wl,-dead_strip"
 
   ffi_struct :Rect, [[:x, :double], [:y, :double], [:w, :double], [:h, :double]]
+  ffi_struct :Flag, [[:value, :int8]]
+  # A "block": what iOS calls when a button of an alert is tapped. It is a
+  # small record naming the function to call (see `block` below).
+  ffi_struct :Block, [[:kind, :ptr], [:flags, :int32], [:reserved, :int32], [:function, :ptr], [:description, :ptr]]
+  ffi_struct :BlockDescription, [[:reserved, :long], [:size, :long]]
 
   ffi_func :objc_getClass, [:str], :ptr
   ffi_func :sel_registerName, [:str], :ptr
@@ -22,6 +27,9 @@ module ObjC
   ffi_func :objc_getProtocol, [:str], :ptr
   ffi_func :class_addProtocol, [:ptr, :ptr], :bool
   ffi_func :UIApplicationMain, [:int, :ptr, :ptr, :ptr], :int
+  ffi_func :class_getMethodImplementation, [:ptr, :ptr], :ptr
+  ffi_func :dlopen, [:ptr, :int], :ptr
+  ffi_func :dlsym, [:ptr, :str], :ptr
 
   # Ruby methods that iOS calls back: (receiver, selector, arguments...).
   ffi_callback :event2, [:ptr, :ptr, :ptr, :ptr], :void
@@ -29,10 +37,16 @@ module ObjC
   ffi_callback :question0, [:ptr, :ptr], :bool
   ffi_callback :question2, [:ptr, :ptr, :ptr, :ptr], :bool
   ffi_callback :number0, [:ptr, :ptr], :long
+  ffi_callback :event0, [:ptr, :ptr], :void
+  ffi_callback :event4, [:ptr, :ptr, :ptr, :ptr, :ptr, :ptr], :void
+  ffi_callback :object4, [:ptr, :ptr, :ptr, :ptr, :ptr, :ptr], :ptr
   attach_function :add_event2, :class_addMethod, [:pointer, :pointer, :event2, :string], :bool
   attach_function :add_event3, :class_addMethod, [:pointer, :pointer, :event3, :string], :bool
   attach_function :add_question0, :class_addMethod, [:pointer, :pointer, :question0, :string], :bool
   attach_function :add_question2, :class_addMethod, [:pointer, :pointer, :question2, :string], :bool
+  attach_function :add_event0, :class_addMethod, [:pointer, :pointer, :event0, :string], :bool
+  attach_function :add_event4, :class_addMethod, [:pointer, :pointer, :event4, :string], :bool
+  attach_function :add_object4, :class_addMethod, [:pointer, :pointer, :object4, :string], :bool
   attach_function :add_number0, :class_addMethod, [:pointer, :pointer, :number0, :string], :bool
 
   # One entry per shape of message: Objective-C has a single "send" function
@@ -42,6 +56,10 @@ module ObjC
   attach_function :msg_pp, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer], :pointer
   attach_function :msg_s, :objc_msgSend, [:pointer, :pointer, :string], :pointer
   attach_function :msg_l, :objc_msgSend, [:pointer, :pointer, :long], :pointer
+  attach_function :msg_pl, :objc_msgSend, [:pointer, :pointer, :pointer, :long], :pointer
+  attach_function :msg_ppl, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer, :long], :pointer
+  attach_function :msg_pplp, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer, :long, :pointer], :pointer
+  attach_function :msg_plp, :objc_msgSend, [:pointer, :pointer, :pointer, :long, :pointer], :pointer
   attach_function :msg_rect_p, :objc_msgSend, [:pointer, :pointer, :Rect, :pointer], :pointer
   attach_function :msg_color, :objc_msgSend, [:pointer, :pointer, :double, :double, :double, :double], :pointer
 end
@@ -63,6 +81,11 @@ $splash_html = ""
 $background = ""
 $status_bar = ""
 $edge_to_edge = false
+$follow_page = true
+$controller = nil
+$scene_class = nil
+$waiting_reply = nil # the page's alert() or confirm(), waiting for its answer
+$waiting_kind = ""
 
 # Declares that a class made here answers what iOS asks of, say, a UISceneDelegate.
 def conforms(made_class, protocol)
@@ -93,8 +116,8 @@ def did_finish_launching(delegate, command, application, options) = true
 # iOS hands over the screen ("scene"): put a window on it, holding the web view.
 def scene_connected(delegate, command, scene, session, options)
   $window = ObjC.msg_p(ObjC.msg(objc_class("UIWindow"), selector("alloc")), selector("initWithWindowScene:"), scene)
-  controller = ObjC.msg(objc_class("RubyViewController"), selector("new"))
-  $root_view = ObjC.msg(controller, selector("view"))
+  $controller = ObjC.msg(objc_class("RubyViewController"), selector("new"))
+  $root_view = ObjC.msg($controller, selector("view"))
   background = color($background) || ObjC.msg(objc_class("UIColor"), selector("systemBackgroundColor"))
   ObjC.msg_p($root_view, selector("setBackgroundColor:"), background)
 
@@ -102,6 +125,8 @@ def scene_connected(delegate, command, scene, session, options)
   ObjC.msg_l(configuration, selector("setAllowsInlineMediaPlayback:"), 1)
   $webview = ObjC.msg_rect_p(ObjC.msg(objc_class("WKWebView"), selector("alloc")), selector("initWithFrame:configuration:"), ObjC.Rect_new, configuration)
   ObjC.msg_p($webview, selector("setNavigationDelegate:"), delegate)
+  ObjC.msg_p($webview, selector("setUIDelegate:"), delegate)
+  ObjC.msg_pplp($webview, selector("addObserver:forKeyPath:options:context:"), delegate, ns_string("underPageBackgroundColor"), 0, nil) if $follow_page
   ObjC.msg_l($webview, selector("setAllowsBackForwardNavigationGestures:"), 1)
   ObjC.msg_l($webview, selector("setTranslatesAutoresizingMaskIntoConstraints:"), 0)
   ObjC.msg_p($root_view, selector("addSubview:"), $webview)
@@ -120,18 +145,21 @@ def scene_connected(delegate, command, scene, session, options)
   pin($webview, guide, "trailingAnchor")
 
   Desktop.load_html($splash_html)
-  ObjC.msg_p($window, selector("setRootViewController:"), controller)
+  ObjC.msg_p($window, selector("setRootViewController:"), $controller)
   ObjC.msg($window, selector("makeKeyAndVisible"))
   note "window created"
 end
 
 def page_finished(delegate, command, webview, navigation)
-  url = ruby_string(ObjC.msg(ObjC.msg(webview, selector("URL")), selector("absoluteString")))
-  # Behind the bars, continue the page's own background rather than the splash's.
-  if url.start_with?("http") && $background.empty?
-    ObjC.msg_p($root_view, selector("setBackgroundColor:"), ObjC.msg(webview, selector("underPageBackgroundColor")))
-  end
-  page_loaded(url)
+  page_loaded(ruby_string(ObjC.msg(ObjC.msg(webview, selector("URL")), selector("absoluteString"))))
+end
+
+# The web view has worked out the page's background colour: once the app is
+# showing, continue it behind the status bar, in place of the splash's.
+def page_color_changed(delegate, command, key_path, object, change, context)
+  return unless $requested
+
+  ObjC.msg_p($root_view, selector("setBackgroundColor:"), ObjC.msg($webview, selector("underPageBackgroundColor")))
 end
 
 # No network, or the server is away: say so, with a way to try again.
@@ -143,6 +171,67 @@ def page_failed(delegate, command, webview, navigation, error)
     "<h3>#{escape($app_name)} could not be reached</h3><p style=\"opacity:.7\">#{escape(reason)}</p>" \
     "<p><a href=\"#{escape($app_url)}\" style=\"display:inline-block;padding:10px 22px;border-radius:10px;background:#007aff;color:#fff;text-decoration:none\">Try again</a></p>")
 end
+
+# A link that asks for a new window (target="_blank") opens in this one: there is only one.
+def page_wants_window(delegate, command, webview, configuration, action, features)
+  ObjC.msg_p($webview, selector("loadRequest:"), ObjC.msg(action, selector("request")))
+  nil
+end
+
+# A block that calls the Ruby method behind `name`, a message of RubySceneDelegate.
+def block(name)
+  made = ObjC.Block_new
+  ObjC.Block_set_kind(made, ObjC.dlsym(ObjC.dlopen(nil, 1), "_NSConcreteGlobalBlock"))
+  ObjC.Block_set_flags(made, 0x10000000) # global: never copied or freed
+  ObjC.Block_set_function(made, ObjC.class_getMethodImplementation($scene_class, selector(name)))
+  description = ObjC.BlockDescription_new
+  ObjC.BlockDescription_set_size(description, 32)
+  ObjC.Block_set_description(made, description)
+  made
+end
+
+# Answers the page's alert()/confirm(): `reply` is the block the web view waits on.
+def answer(reply, types, flag)
+  signature = ObjC.msg_s(objc_class("NSMethodSignature"), selector("signatureWithObjCTypes:"), types)
+  invocation = ObjC.msg_p(objc_class("NSInvocation"), selector("invocationWithMethodSignature:"), signature)
+  ObjC.msg_pl(invocation, selector("setArgument:atIndex:"), flag, 1) if flag != nil
+  ObjC.msg_p(invocation, selector("invokeWithTarget:"), reply)
+end
+
+def answer_waiting(accepted)
+  return if $waiting_reply == nil
+
+  reply = $waiting_reply
+  $waiting_reply = nil
+  if $waiting_kind == "confirm"
+    flag = ObjC.Flag_new
+    ObjC.Flag_set_value(flag, accepted ? 1 : 0)
+    answer(reply, "v@?B", flag)
+  else
+    answer(reply, "v@?", nil)
+  end
+end
+
+def alert_accepted(block, action) = answer_waiting(true)
+def alert_cancelled(block, action) = answer_waiting(false)
+
+def alert_button(alert, title, style, name)
+  ObjC.msg_p(alert, selector("addAction:"), ObjC.msg_plp(objc_class("UIAlertAction"), selector("actionWithTitle:style:handler:"), ns_string(title), style, block(name)))
+end
+
+def show_alert(message, kind, reply)
+  $waiting_reply = ObjC.msg(reply, selector("copy"))
+  $waiting_kind = kind
+  return answer_waiting(true) if $auto_answer
+
+  alert = ObjC.msg_ppl(objc_class("UIAlertController"), selector("alertControllerWithTitle:message:preferredStyle:"), ns_string($app_name), message, 1)
+  alert_button(alert, "Cancel", 1, "alertCancelled:") if kind == "confirm"
+  alert_button(alert, "OK", 0, "alertAccepted:")
+  ObjC.msg_plp($controller, selector("presentViewController:animated:completion:"), alert, 1, nil)
+end
+
+def page_alert(delegate, command, webview, message, frame, done) = show_alert(message, "alert", done)
+def page_confirm(delegate, command, webview, message, frame, done) = show_alert(message, "confirm", done)
 
 # 0 = chosen by iOS from light or dark mode, 1 = light text, 3 = dark text.
 def status_bar_style(controller, command)
@@ -163,12 +252,14 @@ module Desktop
   # Remembers what to show; iOS asks for the window later (scene_connected).
   # background: "#rrggbb" behind the bars, or "" for the system's.
   # status_bar: "light", "dark", "hidden", or "" to follow light and dark mode.
-  def self.open(title, splash_html, background, status_bar, edge_to_edge)
+  # follow_page: after the first page, take the page's own background instead.
+  def self.open(title, splash_html, background, follow_page, status_bar, edge_to_edge)
     $app_name = title
     $splash_html = splash_html
     $background = background
     $status_bar = status_bar
     $edge_to_edge = edge_to_edge
+    $follow_page = follow_page
 
     app_class = ObjC.objc_allocateClassPair(objc_class("UIResponder"), "RubyAppDelegate", 0)
     ObjC.add_question2(app_class, selector("application:didFinishLaunchingWithOptions:"), method(:did_finish_launching), "B@:@@")
@@ -180,6 +271,14 @@ module Desktop
     ObjC.add_event3(scene_class, selector("scene:willConnectToSession:options:"), method(:scene_connected), "v@:@@@")
     ObjC.add_event2(scene_class, selector("webView:didFinishNavigation:"), method(:page_finished), "v@:@@")
     ObjC.add_event3(scene_class, selector("webView:didFailProvisionalNavigation:withError:"), method(:page_failed), "v@:@@@")
+    ObjC.add_object4(scene_class, selector("webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:"), method(:page_wants_window), "@@:@@@@")
+    ObjC.add_event4(scene_class, selector("webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:"), method(:page_alert), "v@:@@@@?")
+    ObjC.add_event4(scene_class, selector("webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:"), method(:page_confirm), "v@:@@@@?")
+    ObjC.add_event4(scene_class, selector("observeValueForKeyPath:ofObject:change:context:"), method(:page_color_changed), "v@:@@@^v")
+    ObjC.add_event0(scene_class, selector("alertAccepted:"), method(:alert_accepted), "v@:")
+    ObjC.add_event0(scene_class, selector("alertCancelled:"), method(:alert_cancelled), "v@:")
+    conforms(scene_class, "WKUIDelegate")
+    $scene_class = scene_class
     conforms(scene_class, "UISceneDelegate")
     conforms(scene_class, "UIWindowSceneDelegate")
     conforms(scene_class, "WKNavigationDelegate")

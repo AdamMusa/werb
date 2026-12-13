@@ -17,7 +17,10 @@ require_relative "identity"
 
 resources = Desktop.resources
 identity = Identity.new(resources, File.join(resources, "werb.conf"), "App")
-background = identity.setting("mobile.background", identity.setting("splash.background", ""))
-Desktop.open(identity.name, identity.splash_page, background, identity.setting("mobile.status_bar", ""), identity.setting("mobile.edge_to_edge", "") == "true")
+# Behind the status bar: the colour asked for, else the splash's until the
+# first page is up and the page's own from then on.
+fixed = identity.setting("mobile.background", "")
+background = fixed.empty? ? identity.setting("splash.background", "") : fixed
+Desktop.open(identity.name, identity.splash_page, background, fixed.empty?, identity.setting("mobile.status_bar", ""), identity.setting("mobile.edge_to_edge", "") == "true")
 Desktop.show(identity.url)
 Desktop.run

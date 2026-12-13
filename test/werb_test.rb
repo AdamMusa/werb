@@ -70,7 +70,7 @@ class WerbTest < Minitest::Test
   def test_targets
     assert_equal ["windows-x86_64"], Werb.resolve_targets(["windows"])
     assert_equal ["linux-arm64"], Werb.resolve_targets(["linux-arm64"])
-    assert_equal Werb.available_platforms, Werb.resolve_targets(["all"])
+    assert_equal Werb.available_platforms & Werb::DESKTOP_PLATFORMS, Werb.resolve_targets(["all"])
     assert_raises(Werb::Error) { Werb.resolve_targets(["amiga"]) }
   end
 
@@ -306,7 +306,7 @@ class WerbTest < Minitest::Test
   end
 
   def test_shells_are_programs_for_their_systems
-    starts = { "macos" => "\xCF\xFA\xED\xFE".b, "linux" => "\x7FELF".b, "windows" => "MZ".b }
+    starts = { "macos" => "\xCF\xFA\xED\xFE".b, "linux" => "\x7FELF".b, "windows" => "MZ".b, "ios" => "\xCF\xFA\xED\xFE".b, "android" => "\x7FELF".b }
     refute_empty Werb.available_platforms
     Werb.available_platforms.each do |platform|
       start = starts.fetch(platform.split("-").first)
@@ -315,11 +315,78 @@ class WerbTest < Minitest::Test
     end
   end
 
+  def test_mobile_targets
+    assert_equal ["ios-arm64"], Werb.resolve_targets(["ios"])
+    assert_equal ["ios-simulator-arm64"], Werb.resolve_targets(["ios-simulator"])
+    assert_empty Werb.resolve_targets(["all"]).select { Werb.mobile?(_1) }, "`all` means every desktop system"
+  end
+
+  def test_mobile_settings
+    in_app do |dir|
+      config = configure(dir, %(  app.mobile orientation: :portrait, status_bar: :light, background: "#0b1020", edge_to_edge: true))
+      assert config.validate!
+      assert_includes config.to_conf, "mobile.status_bar=light\n"
+      assert_includes config.to_conf, "mobile.edge_to_edge=true\n"
+      { %(app.mobile orientation: :sideways) => /orientation: must be :portrait, :landscape, :all/,
+        %(app.mobile status_bar: "pink") => /status_bar: must be/,
+        %(app.mobile background: "navy") => /background: must be a colour/,
+        %(app.mobile colour: "navy") => /does not know colour/,
+        %(app.icon ios: "public/missing.png") => /app.icon ios: was not found/ }.each do |line, message|
+        error = assert_raises(Werb::Error) { configure(dir, "  #{line}").validate! }
+        assert_match message, error.message
+      end
+    end
+  end
+
+  def test_property_lists_are_written_in_ruby
+    plist = Werb::IOS.plist("Name" => "A & B", "Families" => [1, 2], "Phone" => true, "Scene" => { "Class" => "RubySceneDelegate" })
+    assert_includes plist, "<key>Name</key>\n  <string>A &amp; B</string>"
+    assert_includes plist, "<array>\n    <integer>1</integer>\n    <integer>2</integer>\n  </array>"
+    assert_includes plist, "<key>Phone</key>\n  <true/>"
+    assert_includes plist, "<key>Class</key>\n    <string>RubySceneDelegate</string>"
+    if RUBY_PLATFORM.include?("darwin")
+      Dir.mktmpdir do |dir|
+        File.write("#{dir}/Info.plist", plist)
+        assert system("plutil", "-lint", "#{dir}/Info.plist", out: File::NULL), "macOS does not accept the property list"
+      end
+    end
+  end
+
+  def test_ios_app
+    skip "an iOS app is assembled on a Mac" unless RUBY_PLATFORM.include?("darwin")
+    in_app do |dir|
+      configure(dir, %(  app.icon = "public/icon.png"\n  app.mobile orientation: :portrait, status_bar: :light\n  app.splash background: "#0b1020"))
+      app = builder(dir, "ios-simulator-arm64").build[:app]
+      assert_equal "\xCF\xFA\xED\xFE".b, File.binread("#{app}/BlueWhale", 4)
+      conf = File.read("#{app}/werb.conf")
+      assert_includes conf, "url=https://app.example.com\n"
+      assert_includes conf, "mobile.status_bar=light\n"
+      assert_includes conf, "icon=icon.png\n"
+      refute_includes conf, "window."
+      info = JSON.parse(IO.popen(["plutil", "-convert", "json", "-o", "-", "#{app}/Info.plist"], &:read))
+      assert_equal "com.example.bluewhale", info["CFBundleIdentifier"]
+      assert_equal "BlueWhale", info["CFBundleExecutable"]
+      assert_equal %w[UIInterfaceOrientationPortrait], info["UISupportedInterfaceOrientations"]
+      assert_equal "RubySceneDelegate", info.dig("UIApplicationSceneManifest", "UISceneConfigurations", "UIWindowSceneSessionRoleApplication", 0, "UISceneDelegateClassName")
+      assert_equal ["iPhoneSimulator"], info["CFBundleSupportedPlatforms"]
+      refute info.key?("NSAppTransportSecurity"), "https needs no exception"
+      assert system("codesign", "--verify", app, err: File::NULL), "the Simulator app is not signed"
+
+      # For iPhones: assembled unsigned, and said so; an .ipa is refused until the developer's signing is set.
+      phone = builder(dir, "ios-arm64")
+      assert_equal ["iPhoneOS"], JSON.parse(IO.popen(["plutil", "-convert", "json", "-o", "-", "#{phone.build[:app]}/Info.plist"], &:read))["CFBundleSupportedPlatforms"]
+      assert_match(/not signed/, phone.note)
+      error = assert_raises(Werb::Error) { builder(dir, "ios-arm64", []).build }
+      assert_match(/app\.ios identity:/, error.message)
+      assert_raises(Werb::Error) { Werb::CLI.new.run(%w[dist ios --dmg]) }
+    end
+  end
+
   # The promise of the project: every source file is Ruby.
   def test_every_source_file_is_ruby
     other = Dir.chdir(ROOT) { Dir.glob("{lib,exe,shell,test}/**/*.{c,h,m,mm,cc,cpp,rs,go,js,ts,sh,swift,zig}") }
     assert_empty other
-    assert_equal %w[desktop_core.rb desktop_linux.rb desktop_macos.rb desktop_windows.rb setup_windows.rb shell.rb], Dir.children("#{ROOT}/shell").sort
+    assert_equal %w[desktop_core.rb desktop_linux.rb desktop_macos.rb desktop_windows.rb identity.rb mobile.rb mobile_ios.rb setup_windows.rb shell.rb], Dir.children("#{ROOT}/shell").sort
     Dir["#{ROOT}/{lib,shell,test}/**/*.rb"].each do |file|
       assert system(RbConfig.ruby, "-c", file, out: File::NULL, err: File::NULL), "#{file} is not valid Ruby"
     end

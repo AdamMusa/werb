@@ -6,7 +6,7 @@ require_relative "builder"
 module Werb
   class CLI
     HELP = <<~TEXT
-      werb — turn a Rails app into a desktop app
+      werb — turn a Ruby web app into a desktop and mobile app
 
         werb new my_app                           create a new app, ready to run
         werb init --url https://app.example.com   add werb to the app in this folder (Rails, Sinatra, any Rack app)
@@ -15,11 +15,20 @@ module Werb
         werb build [macos] [windows] [linux]      assemble the app into build/ (default: this system)
         werb dist  [macos] [windows] [linux]      package it for handing out, into dist/
 
+      On phones (docs/mobile.md):
+
+        werb dev ios                              run this app in the iOS Simulator, served from this folder
+        werb preview ios                          show the address from werb.rb in the iOS Simulator
+        werb build ios                            assemble the iPhone app into build/ (ios-simulator: for the Simulator)
+        werb dist ios                             sign it and package an .ipa (needs app.ios identity: and profile:)
+        werb dev ios --device "iPhone 17"         choose the simulator, by name or identifier
+
       Packages made by `werb dist` (the first of each line is the default):
 
         macos     --dmg  --zip
         windows   --setup  --zip
         linux     --deb  --tar  --zip
+        ios       --ipa
 
       For example:  werb dist linux --deb --tar      werb dist all
     TEXT
@@ -36,7 +45,7 @@ module Werb
       when "new"     then new_app(argv)
       when "init"    then init(argv)
       when "dev"     then dev(argv)
-      when "preview" then open_window(Config.load.url.to_s.then { _1.empty? ? raise(Error, "Set app.url in #{CONFIG_PATH} first.") : _1 })
+      when "preview" then preview(argv)
       when "build"   then build(argv, package: false)
       when "dist"    then build(argv, package: true)
       when "version", "--version" then puts VERSION
@@ -166,25 +175,77 @@ module Werb
            "When it is deployed, set app.url in werb.rb and run `werb dist`."
     end
 
-    # `werb dev`: the app from this folder, in a desktop window.
+    def preview(argv)
+      url = Config.load.url.to_s.then { _1.empty? ? raise(Error, "Set app.url in #{CONFIG_PATH} first.") : _1 }
+      return open_window(url) unless MOBILE.include?(argv.first)
+
+      system, options = mobile_options(argv)
+      run_on(system, Config.load, url, options)
+    end
+
+    MOBILE = %w[ios android].freeze
+
+    # "ios --device NAME" → ["ios", { device: "NAME" }], leaving a start path in argv.
+    def mobile_options(argv)
+      system, options = argv.shift, {}
+      OptionParser.new do |parser|
+        parser.on("--device NAME", "the simulator or emulator to use, by name or identifier") { options[:device] = _1 }
+        parser.on("--no-window", "do not bring the Simulator app forward") { options[:quiet] = true }
+        parser.on("--no-wait", "start the app and return, instead of staying with it") { options[:detach] = true }
+      end.parse!(argv)
+      [system, options]
+    end
+
+    # Runs the app on a simulated phone, showing `url`.
+    def run_on(system, config, url, options)
+      raise Error, "`werb dev android` and `werb preview android` are not there yet: see docs/mobile.md." unless system == "ios"
+
+      platform = "ios-simulator-arm64"
+      raise Error, "The iOS Simulator runs on a Mac with Apple Silicon and Xcode." unless Werb.platform == "macos-arm64"
+
+      device = Simulator.pick(options[:device] || ENV["WERB_SIMULATOR"])
+      puts "Starting #{device["name"]}…" if Simulator.boot(device)
+      Kernel.system("open", "-g", "-a", "Simulator") unless options[:quiet]
+      app = IOS.new(config, platform: platform, output: File.join(File.expand_path("build"), platform), dist: File.expand_path("dist"), url: url).build[:app]
+      Simulator.install(device, app)
+      puts "#{config.name} is running in #{device["name"]}, showing #{url}"
+      Simulator.launch(device, config.identifier, wait: !options[:detach])
+    end
+
+    # `werb dev`: the app from this folder, in a desktop window; `werb dev ios`: on a simulated phone.
     def dev(argv)
+      if MOBILE.include?(argv.first)
+        phone, options = mobile_options(argv)
+        config = Config.load
+        command = config.server || (File.exist?("bin/rails") ? "bin/rails server -b 127.0.0.1 -p %{port}" : nil)
+        raise Error, "Set app.server in #{CONFIG_PATH} so that `werb dev #{phone}` can start the app (for example \"bundle exec rackup -o 127.0.0.1 -p %{port}\")." unless command
+
+        return with_server(config.name, command) { |port| run_on(phone, config, "http://127.0.0.1:#{port}#{argv.first || "/"}", options) }
+      end
+
       config = Werb.config_path && Config.load
       return open_window(Dir.pwd, *argv) if config&.server.nil? && File.exist?("bin/rails")
       raise Error, "Set app.server in #{CONFIG_PATH} so that `werb dev` can start the app (for example \"bundle exec rackup -o 127.0.0.1 -p %{port}\")." unless config&.server
 
+      with_server(config.name, config.server) { |port| system(settings_handoff, Werb.shell, "http://127.0.0.1:#{port}#{argv.first || "/"}") }
+    end
+
+    # Starts the app's own server on a free local port, yields the port once
+    # it answers, and stops the server afterwards.
+    def with_server(name, command)
       require "socket"
       port = TCPServer.open("127.0.0.1", 0) { _1.addr[1] }
-      server = Process.spawn({ "PORT" => port.to_s }, config.server.gsub("%{port}", port.to_s), **(Gem.win_platform? ? {} : { pgroup: true }))
+      server = Process.spawn({ "PORT" => port.to_s }, command.gsub("%{port}", port.to_s), **(Gem.win_platform? ? {} : { pgroup: true }))
       begin
-        puts "Starting #{config.name} on port #{port}…"
+        puts "Starting #{name} on port #{port}…"
         deadline = Time.now + 60
         until listening?(port)
-          raise Error, "The app stopped before it was ready. Run it by hand to see why: #{config.server.gsub("%{port}", port.to_s)}" if Process.wait(server, Process::WNOHANG)
+          raise Error, "The app stopped before it was ready. Run it by hand to see why: #{command.gsub("%{port}", port.to_s)}" if Process.wait(server, Process::WNOHANG)
           raise Error, "The app did not answer on port #{port} within a minute." if Time.now > deadline
 
           sleep 0.1
         end
-        system(settings_handoff, Werb.shell, "http://127.0.0.1:#{port}#{argv.first || "/"}")
+        yield port
       ensure
         Process.kill(Gem.win_platform? ? "KILL" : "TERM", Gem.win_platform? ? server : -server) rescue nil
       end
@@ -216,7 +277,7 @@ module Werb
       OptionParser.new do |parser|
         parser.on("--output DIR", "where the app is assembled (default: build)") { output = _1 }
         parser.on("--dist DIR", "where packages go (default: dist)") { dist = _1 }
-        parser.on("--target NAMES", "macos, windows, linux, all (comma-separated)") { targets.concat(_1.split(",")) }
+        parser.on("--target NAMES", "macos, windows, linux, ios, android, all (comma-separated)") { targets.concat(_1.split(",")) }
         Builder::FORMATS.values.flatten.uniq.each { |format| parser.on("--#{format}") { formats << format } }
         parser.on("--tarz", "--targz", "the same as --tar") { formats << "tar" }
       end.parse!(argv)
@@ -230,11 +291,13 @@ module Werb
       platforms.each do |platform|
         # Each system takes the packages named for it, or its default.
         wanted = (formats.uniq & Builder.formats_for(platform) if package)
-        result = Builder.new(config, output: output, dist: dist, platform: platform, formats: wanted).build
+        builder = Builder.new(config, output: output, dist: dist, platform: platform, formats: wanted)
+        result = builder.build
         puts "#{package ? "Packaged" : "Built"} #{config.name} #{config.version} for #{platform}, showing #{config.url}"
         result.each_value { |path| puts "  #{path.delete_prefix("#{Dir.pwd}/")}  (#{megabytes(path)} MB)" }
         note = File.join(File.dirname(Werb.shell(platform)), "UNTESTED")
         puts "  Note: #{File.read(note).strip}" if File.exist?(note)
+        puts "  Note: #{builder.note}" if builder.note
       end
     end
 
