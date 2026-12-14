@@ -45,6 +45,9 @@ module Werb
     rescue Error, OptionParser::ParseError => e
       warn "werb: #{e.message}"
       exit 1
+    rescue Interrupt
+      # Ctrl-C is how `werb dev` is stopped: leave quietly, as a shell expects (130).
+      exit 130
     end
 
     def run(argv)
@@ -275,8 +278,27 @@ module Werb
         end
         yield port
       ensure
-        Process.kill(Gem.win_platform? ? "KILL" : "TERM", Gem.win_platform? ? server : -server) rescue nil
+        stop_server(server)
       end
+    end
+
+    # Ends the app's server (and what it started) and waits for it to be gone,
+    # so nothing it says on its way out lands after the next prompt. Ctrl-C
+    # during the wait is ignored: stopping is already under way.
+    def stop_server(server)
+      group = Gem.win_platform? ? server : -server
+      Process.kill(Gem.win_platform? ? "KILL" : "TERM", group)
+      30.times do
+        return if Process.wait(server, Process::WNOHANG)
+
+        sleep 0.1
+      rescue Interrupt
+        next
+      end
+      Process.kill("KILL", group)
+      Process.wait(server)
+    rescue SystemCallError, Interrupt
+      nil
     end
 
     def listening?(port)
