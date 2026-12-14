@@ -61,6 +61,10 @@ module Werb
         FileUtils.mkdir_p(File.join(@app, name))
         File.write(File.join(@app, name, ".keep"), "")
       end
+      # Puma's restart plugin (in a new Rails app's config) makes this file when
+      # it is missing, which an installed app does not allow and a signed one
+      # does not survive.
+      File.write(File.join(@app, "tmp/restart.txt"), "")
       step("Copying Ruby #{RUBY_VERSION}") { copy_ruby }
       step("Making it run from anywhere") { relocate }
       FileUtils.cp(File.join(SOURCES, "boot.rb"), File.join(folder, "werb_boot.rb"))

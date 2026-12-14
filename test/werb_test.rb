@@ -556,7 +556,7 @@ class WerbTest < Minitest::Test
       # the app's files, without what the ignore list names
       inside = Dir.glob("**/*", File::FNM_DOTMATCH, base: "#{root}/app").select { File.file?("#{root}/app/#{_1}") }.reject { _1.start_with?("vendor/bundle/") }.sort
       assert_equal %w[Gemfile Gemfile.lock app/models/log.rb config.ru config/credentials.yml.enc db/schema.rb lib/test/helper.rb log/.keep public/icon.png server.rb
-                      tmp/cache/.keep tmp/pids/.keep tmp/sockets/.keep vendor/assets/app.css views/index.erb werb.rb].sort, inside
+                      tmp/cache/.keep tmp/pids/.keep tmp/restart.txt tmp/sockets/.keep vendor/assets/app.css views/index.erb werb.rb].sort, inside
       assert File.directory?("#{root}/app/vendor/bundle"), "the gems go in a vendor/bundle folder inside the app"
       assert File.exist?("#{dir}/build/#{Werb.platform}/.gems"), "gems are installed in the build folder, not on this computer"
 
