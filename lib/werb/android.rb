@@ -7,7 +7,7 @@ require "digest"
 require_relative "archive"
 require_relative "art"
 require_relative "dex"
-require_relative "bundle"
+require_relative "app_bundle"
 
 module Werb
   # Assembles the Android app, an .apk, in plain Ruby: no Android SDK, no
@@ -303,7 +303,7 @@ module Werb
       # The .aab: what Google Play takes, and makes the .apk files from.
       if @formats.include?("aab")
         destination = File.join(folder, "#{@config.name}-#{@config.version}-android.aab")
-        File.binwrite(destination, Bundle.write(package: package, manifest: manifest, resources: resources, files: files, key: key, certificate: certificate))
+        File.binwrite(destination, AppBundle.write(package: package, manifest: manifest, resources: resources, files: files, key: key, certificate: certificate))
         result[:aab] = destination
       end
       result

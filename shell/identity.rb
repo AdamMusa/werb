@@ -26,7 +26,7 @@ end
 # Name, icon, splash and window size: from desktop.conf when there is one,
 # otherwise from the app folder itself.
 class Identity
-  attr_reader :name, :url, :icon_path, :width, :height, :min_width, :min_height
+  attr_reader :name, :url, :icon_path, :width, :height, :min_width, :min_height, :settings
 
   def initialize(base, config_file, default_name)
     @settings = read_settings(config_file)
@@ -99,6 +99,6 @@ class Identity
   def failure_page
     "<!doctype html><meta charset=utf-8><title>#{escape(@name)}</title>" \
       "<body style=\"font:14px system-ui,sans-serif;margin:48px;max-width:760px;background:#fff;color:#111\">" \
-      "<h2>#{escape(@name)} could not start</h2><p>The Rails server stopped before it could serve a page.</p>"
+      "<h2>#{escape(@name)} could not start</h2><p>Its server stopped before it could serve a page.</p>"
   end
 end

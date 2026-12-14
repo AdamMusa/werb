@@ -1,4 +1,4 @@
-[werb](../README.md) · [Getting started](getting-started.md) · [Configuration](configuration.md) · [Commands](commands.md) · [Packaging](packaging.md) · **Signing** · [Mobile](mobile.md) · [Benchmarks](benchmarks.md) · [How it works](how-it-works.md) · [Contributing](contributing.md)
+[werb](../README.md) · [Getting started](getting-started.md) · [Configuration](configuration.md) · [Commands](commands.md) · [Packaging](packaging.md) · [Bundled apps](bundled.md) · **Signing** · [Mobile](mobile.md) · [Benchmarks](benchmarks.md) · [How it works](how-it-works.md) · [Contributing](contributing.md)
 
 # Signing
 
@@ -30,4 +30,4 @@ the keychain.
 
 ---
 
-← [Packaging](packaging.md) · [Mobile](mobile.md) →
+← [Bundled apps](bundled.md) · [Mobile](mobile.md) →

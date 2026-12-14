@@ -1,4 +1,4 @@
-[werb](../README.md) · [Getting started](getting-started.md) · [Configuration](configuration.md) · **Commands** · [Packaging](packaging.md) · [Signing](signing.md) · [Mobile](mobile.md) · [Benchmarks](benchmarks.md) · [How it works](how-it-works.md) · [Contributing](contributing.md)
+[werb](../README.md) · [Getting started](getting-started.md) · [Configuration](configuration.md) · **Commands** · [Packaging](packaging.md) · [Bundled apps](bundled.md) · [Signing](signing.md) · [Mobile](mobile.md) · [Benchmarks](benchmarks.md) · [How it works](how-it-works.md) · [Contributing](contributing.md)
 
 # Commands
 

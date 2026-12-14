@@ -4,6 +4,7 @@
 - [Configuration](configuration.md)
 - [Commands](commands.md)
 - [Packaging](packaging.md)
+- [Bundled apps](bundled.md)
 - [Signing](signing.md)
 - [Mobile](mobile.md)
 - [Benchmarks](benchmarks.md)
