@@ -297,6 +297,14 @@ module Werb
       Dir.glob(File.join(@folder, "**", "*.{app,framework}")).select { File.directory?(_1) }.sort_by { -_1.length }.each do |nested|
         run(["codesign", "--force", "--sign", "-", nested])
       end
+      # A folder laid out as a framework's version (the interpreter's own may
+      # be) is sealed by the program at its top: that seal is made last, when
+      # nothing under it changes any more.
+      Dir.glob(File.join(@folder, "**", "_CodeSignature")).map { File.dirname(_1) }.sort_by { -_1.length }.each do |sealed|
+        Dir.children(sealed).map { File.join(sealed, _1) }.select { File.file?(_1) && File.size(_1) >= 4 && MACH_O.include?(File.binread(_1, 4)) }.each do |program|
+          run(["codesign", "--force", "--sign", "-", program])
+        end
+      end
     end
 
     def inside(path) = path.delete_prefix("#{@folder}/")
