@@ -9,6 +9,7 @@ require "werb/builder"
 require "werb/cli"
 require "werb/dex"
 require "werb/apple"
+require_relative "../shell/identity"
 
 # Tests never sign with whatever Apple identity the computer running them has.
 ENV["WERB_SIGN"] = "off"
@@ -52,6 +53,31 @@ class WerbTest < Minitest::Test
       assert_equal "1.0.0", config.version
       assert_includes config.to_conf, "window.width=1000"
       assert_includes config.to_conf, "splash.text=Starting"
+    end
+  end
+
+  def test_window_minimums
+    in_app do |dir|
+      config = configure(dir, "app.window width: 600, height: 750, min_width: 800, min_height: 500")
+      app = Werb::Builder.new(config, platform: "linux-x86_64").build[:app]
+      identity = Identity.new(app, File.join(app, "desktop.conf"), "Example")
+      assert_equal [800, 500], [identity.min_width, identity.min_height]
+      assert_equal [800, 750], [identity.width, identity.height]
+    end
+  end
+
+  def test_window_minimums_are_independent_and_optional
+    in_app do |dir|
+      %w[min_width min_height].each do |key|
+        config = configure(dir, "app.window #{key}: 1200")
+        File.write("desktop.conf", config.to_conf)
+        identity = Identity.new(dir, "desktop.conf", "Example")
+        assert_equal key == "min_width" ? [1200, 760] : [1100, 1200], [identity.width, identity.height]
+      end
+
+      defaults = Identity.new(dir, "missing.conf", "Example")
+      assert_equal [0, 0], [defaults.min_width, defaults.min_height]
+      assert_equal [1100, 760], [defaults.width, defaults.height]
     end
   end
 
@@ -201,6 +227,9 @@ class WerbTest < Minitest::Test
     in_app do |dir|
       { 'app.version = "2"' => /app\.version must be three numbers/,
         'app.identifier = "bluewhale"' => /app\.identifier must look like/,
+        'app.window min_width: 0' => /app\.window min_width: must be a positive integer/,
+        'app.window min_height: -1' => /app\.window min_height: must be a positive integer/,
+        'app.window min_width: 12.5' => /app\.window min_width: must be a positive integer/,
         'app.url = "app.example.com"' => /app\.url must start with/,
         'app.homepage = "example.com"' => /app\.homepage must start with/,
         'app.icon = "public/missing.png"' => /app\.icon was not found/,

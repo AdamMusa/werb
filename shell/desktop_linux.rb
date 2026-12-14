@@ -19,6 +19,7 @@ module Gtk
   ffi_func :gtk_window_new, [:int], :ptr
   ffi_func :gtk_window_set_title, [:ptr, :str], :void
   ffi_func :gtk_window_set_default_size, [:ptr, :int, :int], :void
+  ffi_func :gtk_widget_set_size_request, [:ptr, :int, :int], :void
   ffi_func :gtk_window_set_icon_from_file, [:ptr, :str, :ptr], :bool
   ffi_func :gtk_container_add, [:ptr, :ptr], :void
   ffi_func :gtk_widget_show_all, [:ptr], :void
@@ -102,7 +103,7 @@ end
 
 module Desktop
   # Opens the window and shows the splash page. icon_path may be empty.
-  def self.open(title, width, height, icon_path, splash_html)
+  def self.open(title, width, height, min_width, min_height, icon_path, splash_html)
     $app_name = title
     Gtk.gtk_init(nil, nil)
     $window = Gtk.gtk_window_new(0)
@@ -110,6 +111,9 @@ module Desktop
     Gtk.gtk_window_set_default_size($window, width, height)
     Gtk.gtk_window_set_icon_from_file($window, icon_path, nil) unless icon_path.empty?
     $webview = Gtk.webkit_web_view_new
+    if min_width > 0 || min_height > 0
+      Gtk.gtk_widget_set_size_request($webview, min_width > 0 ? min_width : -1, min_height > 0 ? min_height : -1)
+    end
     Gtk.connect_load($webview, "load-changed", method(:load_changed), nil, nil, 0)
     Gtk.connect_notify($webview, "notify::title", method(:title_changed), nil, nil, 0)
     Gtk.connect_destroy($window, "destroy", method(:window_closed), nil, nil, 0)

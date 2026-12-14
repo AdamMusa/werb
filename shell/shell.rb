@@ -27,7 +27,8 @@ require_relative "desktop_core"
 require_relative "identity"
 
 def open_window(identity)
-  Desktop.open(identity.name, identity.width, identity.height, identity.icon_path, identity.splash_page)
+  Desktop.open(identity.name, identity.width, identity.height, identity.min_width, identity.min_height,
+               identity.icon_path, identity.splash_page)
 end
 
 target = ARGV[0]
