@@ -819,6 +819,26 @@ class WerbTest < Minitest::Test
     end
   end
 
+  # The macOS shell hands Objective-C a method for each selector it answers; a
+  # mismatch in argument count would only show up as a crash on a Mac.
+  def test_macos_callbacks_match_their_selectors
+    source = File.read("#{ROOT}/shell/desktop_macos.rb", encoding: "UTF-8")
+    defs = source.scan(/^\s*def (\w+)\(([^)]*)\)/).to_h { |name, params| [name, params.split(",").size] }
+    adds = source.scan(/ObjC\.add_(\w+?)(\d)\(\w+,\s*selector\("([^"]+)"\),\s*method\(:(\w+)\),\s*"([^"]+)"\)/)
+    assert_equal source.scan(/ObjC\.add_\w+\(/).size, adds.size
+    selectors = adds.map { _1[2] }
+    %w[webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures: webViewDidClose: windowWillClose:].each { assert_includes selectors, _1 }
+
+    adds.each do |kind, count, sel, fn, types|
+      assert_includes types, "@:", "#{sel} encoding #{types}"
+      argc = types.split("@:", 2).last.scan(/@\?|\^.|./).size
+      assert_equal({ "event" => "v", "answer" => "@", "question" => "B" }.fetch(kind), types[0], "#{sel} return type")
+      assert_equal count.to_i, argc, "#{sel} callback shape"
+      assert_equal argc, sel.count(":"), "#{sel} vs #{types}"
+      assert_equal argc + 2, defs[fn], "#{sel} -> #{fn}"
+    end
+  end
+
   # The promise of the project: every source file is Ruby.
   def test_every_source_file_is_ruby
     other = Dir.chdir(ROOT) { Dir.glob("{lib,exe,shell,test}/**/*.{c,h,m,mm,cc,cpp,rs,go,js,ts,sh,swift,zig}") }
