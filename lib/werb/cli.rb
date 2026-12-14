@@ -6,7 +6,7 @@ require_relative "builder"
 module Werb
   class CLI
     HELP = <<~TEXT
-      werb: ship your web app as a native app
+      werb: ship your web app as a native desktop and mobile app
 
         werb new my_app                           create a new app, ready to run
         werb init --url https://app.example.com   add werb to the web app in this folder (any language)

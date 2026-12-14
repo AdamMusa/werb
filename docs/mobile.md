@@ -1,3 +1,5 @@
+[werb](../README.md) · [Getting started](getting-started.md) · [Configuration](configuration.md) · [Commands](commands.md) · [Packaging](packaging.md) · [Signing](signing.md) · **Mobile** · [Benchmarks](benchmarks.md) · [How it works](how-it-works.md) · [Contributing](contributing.md)
+
 # werb on phones: iOS and Android
 
 The same idea as on the desktop: your web app's address, name and icon, in
