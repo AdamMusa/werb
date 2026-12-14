@@ -101,8 +101,77 @@ module BundledSample
     ".env" => "SECRET=the developer's\n"
   }.freeze
 
-  def self.write(folder)
-    FILES.each do |name, text|
+  # The same notes page for Node, with no dependency and a JSON file for its
+  # records (Node's own sqlite is too new for some machines): what CI bundles
+  # to show that a language other than Ruby goes through the same engine.
+  NODE = {
+    "package.json" => "{ \"name\": \"werb-notes-node\", \"version\": \"1.0.0\", \"private\": true, \"main\": \"server.js\" }\n",
+    "store.js" => <<~'TEXT',
+      // In the desktop app the records live in the user's own data folder (WERB_DATA).
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const file = path.join(process.env.WERB_DATA || __dirname, "notes.json");
+
+      exports.read = () => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, "utf8")) : { notes: [], visits: 0 });
+      exports.write = (data) => fs.writeFileSync(file, JSON.stringify(data));
+    TEXT
+    "setup.js" => <<~'TEXT',
+      // Run by werb after installing and after each new version (app.setup).
+      const fs = require("node:fs");
+      const path = require("node:path");
+      const store = require("./store");
+
+      store.write(store.read());
+      fs.appendFileSync(path.join(process.env.WERB_DATA || __dirname, "setups.txt"), `${process.env.WERB_VERSION} (was ${process.env.WERB_PREVIOUS_VERSION || ""})\n`);
+    TEXT
+    "server.js" => <<~'TEXT',
+      const http = require("node:http");
+      const store = require("./store");
+      const escape = (text) => text.replace(/[&<>"]/g, (character) => `&#${character.charCodeAt(0)};`);
+
+      http.createServer((request, response) => {
+        const data = store.read();
+        if (request.method === "POST" && request.url === "/notes") {
+          let body = "";
+          request.on("data", (chunk) => (body += chunk));
+          request.on("end", () => {
+            data.notes.push(new URLSearchParams(body).get("title") || "");
+            store.write(data);
+            response.writeHead(303, { Location: "/" }).end();
+          });
+        } else if (request.url === "/notes.txt") {
+          // What is stored, as plain text, for checks from outside the window.
+          const root = (process.env.WERB_ROOT || "").toLowerCase();
+          const outside = Object.keys(require.cache).concat([process.execPath]).filter((name) => !name.toLowerCase().startsWith(root));
+          response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+          response.end([`visits=${data.visits}`, `node=${process.execPath}`, `env=${process.env.NODE_ENV}`,
+            `loaded_from_outside_the_app=${outside.length} ${outside.slice(0, 3).join(" ")}`, ...data.notes.map((note) => `note=${note}`)].join("\n") + "\n");
+        } else {
+          data.visits += 1;
+          store.write(data);
+          response.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+          response.end(`<!doctype html><meta charset="utf-8"><title>Notes (Node)</title><h1>Notes, on Node ${process.versions.node}</h1>
+            <p>Opened ${data.visits} times.</p><form method="post" action="/notes"><input name="title"> <input type="submit" value="Add"></form>
+            <ul>${data.notes.map((note) => `<li>${escape(note)}</li>`).join("")}</ul>`);
+        }
+      }).listen(Number(process.env.PORT), process.env.HOST, () => console.log(`listening on ${process.env.HOST}:${process.env.PORT}`));
+    TEXT
+    "werb.rb" => <<~TEXT
+      Werb.configure do |app|
+        app.name = "Werb Notes Node"
+        app.identifier = "com.example.werb.notesnode"
+        app.version = ENV.fetch("NOTES_VERSION", "1.0.0")
+        app.publisher = "Werb"
+        app.email = "sample@example.com"
+
+        app.bundle true
+        app.setup = "node setup.js"
+      end
+    TEXT
+  }.freeze
+
+  def self.write(folder, files = FILES)
+    files.each do |name, text|
       FileUtils.mkdir_p(File.dirname(File.join(folder, name)))
       File.write(File.join(folder, name), text)
     end

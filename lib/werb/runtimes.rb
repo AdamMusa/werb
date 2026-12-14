@@ -142,11 +142,15 @@ module Werb
       "probe" => { "prefix" => ["-c", "import sys; print(sys.base_prefix)"],
                    "python_version" => ["-c", "import sys; print('%d.%d' % sys.version_info[:2])"] },
       "runtime" => "%{prefix}",
+      # Python's programs and its library, wherever this kind of installation
+      # keeps them: a framework on macOS (Python, Resources), a prefix shared
+      # with other things on Linux (/usr), a folder of its own on Windows.
+      "include" => ["bin/python*", "lib/python%{python_version}", "lib/libpython*", "Python", "Resources", "python*.exe", "*.dll", "DLLs", "Lib"],
       # tests, caches, the graphical tools, what compiling against Python needs,
       # and whatever was installed into this Python by hand
       "exclude" => ["lib/python*/test", "lib/python*/idlelib", "lib/python*/tkinter", "lib/python*/turtledemo", "lib/python*/ensurepip",
                     "lib/python*/config-*", "lib/python*/site-packages", "lib/python*/dist-packages", "lib/python*/lib-dynload/_tkinter*",
-                    "**/__pycache__", "**/*.a", "include", "Headers", "share", "lib/pkgconfig", "Lib/test", "Lib/site-packages", "Doc", "tcl"],
+                    "**/__pycache__", "**/*.a", "bin/python*-config", "Lib/test", "Lib/site-packages"],
       "copy" => { "runtime/bin/python" => "runtime/bin/python%{python_version}", "runtime/bin/python3" => "runtime/bin/python%{python_version}" },
       "path" => ["app/python_modules/bin", "runtime/bin", "runtime"],
       "cache" => ["python_modules"],

@@ -158,6 +158,19 @@ task "bundled:packages" do
   Dir[File.join(dist, "*")].sort.each { |package| puts format("%-60s %.1f MB", File.basename(package), File.size(package) / 1_048_576.0) }
 end
 
+desc "Package the Node sample app (Node inside) for this system, as versions 1.0.0 and 1.1.0, into bundled-dist/"
+task "bundled:node" do
+  require "tmpdir"
+  require_relative "test/bundled_sample"
+  werb = File.expand_path("exe/werb")
+  dist = File.expand_path("bundled-dist")
+  Dir.mktmpdir do |dir|
+    BundledSample.write(dir, BundledSample::NODE)
+    Dir.chdir(dir) { %w[1.0.0 1.1.0].each { |version| sh({ "NOTES_VERSION" => version }, RbConfig.ruby, werb, "dist", "--dist", dist) } }
+  end
+  Dir[File.join(dist, "*")].sort.each { |package| puts format("%-60s %.1f MB", File.basename(package), File.size(package) / 1_048_576.0) }
+end
+
 desc "Install the packages in bundled-dist/ as a user would and use the app: data must persist, nothing may be left running"
 task "bundled:journey" do
   sh RbConfig.ruby, "test/bundled_journey.rb", "bundled-dist"

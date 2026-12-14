@@ -90,6 +90,10 @@ jobs:
           bundler-cache: true
       - name: Package the sample app with its server, Ruby and gems inside
         run: bundle exec rake bundled:packages
+      # Another language through the same engine: the Node this machine came with goes into the package.
+      - name: Package the Node sample app with Node inside
+        if: matrix.os == 'ubuntu-22.04' || matrix.os == 'macos-latest'
+        run: bundle exec rake bundled:node
       - uses: actions/upload-artifact@v4
         with:
           name: bundled-${{ matrix.os }}
@@ -124,3 +128,9 @@ jobs:
       - name: Install, use, quit, kill and upgrade
         if: runner.os != 'Linux'
         run: ruby test/bundled_journey.rb bundled-dist
+      - name: The same for the Node app (Linux)
+        if: matrix.os == 'ubuntu-22.04'
+        run: xvfb-run -a ruby test/bundled_journey.rb bundled-dist node
+      - name: The same for the Node app
+        if: matrix.os == 'macos-latest'
+        run: ruby test/bundled_journey.rb bundled-dist node
