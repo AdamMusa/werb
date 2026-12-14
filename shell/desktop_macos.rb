@@ -11,6 +11,7 @@ module ObjC
   ffi_cflags "-framework Cocoa -framework WebKit -Wl,-dead_strip"
 
   ffi_struct :Rect, [[:x, :double], [:y, :double], [:w, :double], [:h, :double]]
+  ffi_struct :Size, [[:width, :double], [:height, :double]]
   ffi_struct :Point, [[:x, :double], [:y, :double]]
   ffi_struct :Flag, [[:value, :int8]]
 
@@ -43,6 +44,7 @@ module ObjC
   attach_function :msg_pplp, :objc_msgSend, [:pointer, :pointer, :pointer, :pointer, :long, :pointer], :pointer
   attach_function :msg_long, :objc_msgSend, [:pointer, :pointer], :long
   attach_function :msg_window, :objc_msgSend, [:pointer, :pointer, :Rect, :long, :long, :bool], :pointer
+  attach_function :msg_size, :objc_msgSend, [:pointer, :pointer, :Size], :void
   attach_function :msg_rect_p, :objc_msgSend, [:pointer, :pointer, :Rect, :pointer], :pointer
   attach_function :msg_point, :objc_msgSend, [:pointer, :pointer, :Point], :Point
   attach_function :msg_timer, :objc_msgSend, [:pointer, :pointer, :double, :pointer, :pointer, :pointer, :bool], :pointer
@@ -104,6 +106,7 @@ def make_window(frame)
   window = ObjC.msg_window(ObjC.msg(objc_class("NSWindow"), selector("alloc")), selector("initWithContentRect:styleMask:backing:defer:"), frame, 15, 2, false)
   ObjC.msg_p(window, selector("setTitle:"), ns_string($app_name))
   ObjC.msg_l(window, selector("setReleasedWhenClosed:"), 0)
+  ObjC.msg_size(window, selector("setContentMinSize:"), $minimum_size) if $minimum_size != nil
   window
 end
 
@@ -224,7 +227,7 @@ end
 
 module Desktop
   # Opens the window and shows the splash page. icon_path may be empty.
-  def self.open(title, width, height, icon_path, splash_html)
+  def self.open(title, width, height, min_width, min_height, icon_path, splash_html)
     $app_name = title
     $app = ObjC.msg(objc_class("NSApplication"), selector("sharedApplication"))
     ObjC.msg_l($app, selector("setActivationPolicy:"), 0)
@@ -257,6 +260,12 @@ module Desktop
     ObjC.Rect_set_w(frame, width.to_f)
     ObjC.Rect_set_h(frame, height.to_f)
     $frame = frame
+    $minimum_size = nil
+    if min_width > 0 || min_height > 0
+      $minimum_size = ObjC.Size_new
+      ObjC.Size_set_width($minimum_size, min_width.to_f)
+      ObjC.Size_set_height($minimum_size, min_height.to_f)
+    end
     $window = make_window(frame)
     ObjC.msg_p($window, selector("setDelegate:"), $shell)
     ObjC.msg($window, selector("center"))

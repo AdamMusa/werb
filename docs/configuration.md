@@ -13,7 +13,7 @@ Werb.configure do |app|
   app.identifier = "com.example.alkimist"
   app.version    = "1.0.0"
 
-  app.window width: 1200, height: 800
+  app.window width: 1200, height: 800, min_width: 800, min_height: 500
   app.icon   = "public/icon.png"
   app.splash background: "#0b1020", color: "#ffffff", text: "Starting…"
 
@@ -34,7 +34,8 @@ end
 | `app.server` | Command `werb dev` runs to start the app; `%{port}` is filled in | Detected by `werb init` |
 | `app.identifier` | Unique id, reverse-domain style | `com.example.<name>` |
 | `app.version` | Three numbers, shown by the system and in file names | `1.0.0` |
-| `app.window` | `width:` and `height:` | 1100 × 760 |
+| `app.window` | Initial `width:` and `height:` | 1100 × 760 |
+| `app.window` | Optional `min_width:` and `min_height:` for the desktop web view | System minimum |
 | `app.icon` | One PNG, converted to `.icns`, `.ico` and the Linux menu icon | `public/icon.png` |
 | `app.icon macos:, windows:, linux:` | Your own `.icns`, `.ico` or `.png` for one system, used as it is | Made from `app.icon` |
 | `app.splash` | Shown while the app loads | Icon and name |
@@ -50,6 +51,13 @@ Mistakes are reported before anything is built, in the file's own terms:
 ```text
 werb: werb.rb: app.version must be three numbers, such as 1.2.0.
 ```
+
+## Window size
+
+Set either minimum or both, in logical pixels. The minimum applies to the
+page area, excluding the title bar and borders. If the starting size is
+smaller, the window opens at the minimum. Omit a minimum to leave that
+dimension up to the system.
 
 ## Splash screen
 
