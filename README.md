@@ -307,8 +307,8 @@ end
 | `app.name` | Name of the app and its window | The app's module or folder name |
 | `app.url` | Address the packaged app shows | none (required to build, unless the app is bundled) |
 | `app.server` | Command `werb dev` runs to start the app; `%{port}` is filled in. A bundled app starts with it too | Detected by `werb init` |
-| `app.bundle` | Ship the app itself, with its server, Ruby, gems and database: see [Bundled apps](#bundled-apps-offline) | off |
-| `app.setup` | Bundled apps: command run after installing and after each new version | `bin/rails db:prepare` for Rails, `hanami db migrate` for Hanami, else none |
+| `app.bundle` | Ship the app itself, with its server, interpreter, dependencies and database: see [Bundled apps](#bundled-apps-offline) | off |
+| `app.setup` | Bundled apps: command run after installing and after each new version | The framework's own migration command for Rails, Hanami, Django and Laravel, else none |
 | `app.identifier` | Unique id, reverse-domain style | `com.example.<name>` |
 | `app.version` | Three numbers, shown by the system and in file names | `1.0.0` |
 | `app.window` | `width:` and `height:` | 1100 × 760 |
@@ -378,13 +378,21 @@ systems a macOS app is zipped instead.
 ## Bundled apps (offline)
 
 A hosted app is a window on your server. A bundled app *is* the app: one
-package holding your web app, its server, the Ruby that runs it, its gems and
-its database. It installs like any other app and runs with no network and
-nothing else installed. One line asks for it:
+package holding your web app, its server, the interpreter that runs it, its
+dependencies and its database. It installs like any other app and runs with
+no network and nothing else installed. One line asks for it:
 
 ```ruby
 app.bundle true
 ```
+
+werb works out what runs the app from the app itself: the first word of
+`app.server` is traced to its interpreter (through a script's first line, a
+virtual environment, a version manager's shim), and where there is no
+command, from the project's own files. It then asks that interpreter where it
+lives, copies it, and lets the project's own tool bring in the dependencies.
+Ruby, Python, PHP and Node are known; [any other](#any-other-language) can be
+described in `werb.rb` in the same words.
 
 **Sinatra, or any Rack app**
 
@@ -432,8 +440,7 @@ Give the other production databases of a Rails 8 app (`cache`, `queue`,
 Active Storage on disk. `werb build` refuses to go on while `database.yml` or
 `force_ssl` are still set for a server, and says what to write. Rails starts
 with `bin/rails server -b 127.0.0.1 -p %{port}` and is set up with
-`bin/rails db:prepare`; `app.server` and `app.setup` change either
-(`app.setup = false` for none). Assets are precompiled into the package.
+`bin/rails db:prepare`. Assets are precompiled into the package.
 
 **Hanami**
 
@@ -447,13 +454,79 @@ end
 
 Nothing in the app needs editing. A Hanami app reads its database's place
 from `DATABASE_URL`, so werb sets that to a SQLite file in the user's data
-folder (`sqlite://<WERB_DATA>/production.sqlite`) and `HANAMI_ENV` to
-`production`. It starts with
-`bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:%{port}` and is set up
-with `bundle exec hanami db migrate --no-dump`, and the `cli` gem group
-(Hanami's generators) is left out with `development` and `test`.
-`app.server`, `app.setup` and `app.bundle without:` change any of these.
-The `.env` file stays out of the package, like every `.env`.
+folder and `HANAMI_ENV` to `production`. It starts with
+`bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:%{port}`, is set up
+with `bundle exec hanami db migrate --no-dump`, and leaves the `cli` gem
+group (Hanami's generators) out with `development` and `test`.
+
+**Django**
+
+```ruby
+# werb.rb
+Werb.configure do |app|
+  app.name = "Notes"
+  app.bundle true
+end
+```
+
+```python
+# mysite/settings.py
+SECRET_KEY = os.environ.get("WERB_SECRET", "only-for-development")
+DEBUG = "WERB_DATA" not in os.environ
+ALLOWED_HOSTS = ["127.0.0.1", "localhost"]
+DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3",
+                         "NAME": Path(os.environ.get("WERB_DATA", BASE_DIR)) / "db.sqlite3"}}
+```
+
+The Python is the one the project uses: `.venv/bin/python` if the project has
+a virtual environment, else `python3`; either way the real installation
+behind it is what gets copied. Dependencies come from `requirements.txt`
+(`pip install --target`, into the package). With gunicorn among them the app
+starts with `python -m gunicorn <project>.wsgi --bind 127.0.0.1:%{port} --threads 4`,
+without it with Django's own `runserver --noreload`; it is set up with
+`python manage.py migrate --noinput`. `werb build` refuses to go on while
+`settings.py` does not mention `WERB_DATA`.
+
+**Laravel**
+
+```ruby
+# werb.rb
+Werb.configure do |app|
+  app.name = "Notes"
+  app.bundle true
+end
+```
+
+Nothing in the app needs editing: Laravel takes its settings from the
+environment, and werb sets them. The database is SQLite in the user's data
+folder (`DB_DATABASE`), `APP_KEY` is each user's own, and everything Laravel
+writes (`storage`, its caches, compiled views) goes to the data folder
+(`LARAVEL_STORAGE_PATH` and the `APP_*_CACHE` variables). Dependencies come
+from `composer install --no-dev`. It runs on PHP's own server with Laravel's
+routing, in one process, and is set up with `php artisan migrate --force`.
+The `.env` file stays out of the package.
+
+**Node**
+
+```ruby
+# werb.rb
+Werb.configure do |app|
+  app.name = "Notes"
+  app.bundle true
+  app.setup = "node migrate.js"   # optional
+end
+```
+
+```js
+// the server listens where it is told, and keeps its data where it is told
+server.listen(Number(process.env.PORT), process.env.HOST);
+const db = new DatabaseSync(path.join(process.env.WERB_DATA || __dirname, "notes.db"));
+```
+
+With no `app.server` the app starts with `node .` (what `package.json` names
+as `main`), with `HOST=127.0.0.1`, `PORT` and `NODE_ENV=production` set.
+Dependencies come from `npm ci --omit=dev` when there is a
+`package-lock.json`.
 
 Then, as always:
 
@@ -462,28 +535,92 @@ werb dist
 ```
 
 ```text
-Packaged Notes 1.0.0 for macos-arm64, with the app, its Ruby and its gems inside
-  build/macos-arm64/Notes.app            (37.3 MB)
+Packaged Notes 1.0.0 for macos-arm64, with the app and what runs it inside
+  build/macos-arm64/Notes.app            (37.8 MB)
   dist/Notes-1.0.0-macos-arm64.dmg       (13.9 MB)
 ```
+
+`app.server` and `app.setup` replace the commands above (`app.setup = false`
+for none). A command you write must name `%{port}` and `127.0.0.1`, so that
+nothing else on the network can reach the server.
+
+### Any other language
+
+Everything werb knows about a language is a description: a table of plain
+values in [`lib/werb/runtimes.rb`](lib/werb/runtimes.rb). The code that
+bundles and the program that starts the server name no language at all (a
+test keeps it so). The same words work in `werb.rb`, so an app in a language
+werb has never heard of is bundled by describing it:
+
+```ruby
+python = `python3 -c "import sys; print(sys.base_prefix)"`.strip
+
+Werb.configure do |app|
+  app.name = "Notes"
+  app.bundle runtime: python,                                # the interpreter's folder on this computer
+             exclude: ["lib/python*/test", "**/__pycache__"],  # what of it to leave behind
+             path: ["runtime/bin"],                          # where its programs are, inside the package
+             env: { "PYTHONHOME" => "%{runtime}", "NOTES_DB" => "%{data}/notes.db" },
+             unset: ["PYTHONPATH", "VIRTUAL_ENV"]
+  app.server = "python3 server.py --host 127.0.0.1 --port %{port}"
+  app.setup  = "python3 migrate.py"
+end
+```
+
+When `runtime:` is given, nothing werb knows is added: that is the whole
+description. Without it, what you give is laid over the description werb
+found (more to `exclude`, another `env` entry, your own `install`).
+
+| Word | Says |
+|---|---|
+| `runtime` | The interpreter's folder on this computer, carried into the package as `runtime/` |
+| `include`, `exclude` | What of that folder is carried, and what is not (`*` within a name, `**` across folders) |
+| `carry` | Other folders to carry: place in the package => folder on this computer |
+| `copy`, `write` | A file under a second name; a file with the text you give |
+| `path` | Folders of the package that hold programs. The first word of a command is looked for there |
+| `install` | Commands run in the copy of the app to bring its dependencies in (`install_env`, `install_unset`: their environment) |
+| `cache` | Folders of the app that `install` fills, kept between builds |
+| `prune` | What is removed from the copy of the app afterwards |
+| `env`, `unset` | The server's environment: what is set, and what a developer's terminal may have set and must go |
+| `folders` | Folders made in the user's data folder |
+| `program`, `probe`, `tools` | Where the interpreter is, questions put to it (`%{name}` is the answer), and other tools the install step uses |
+| `checks`, `notes` | What the app's own files must say, and what to tell the developer |
+| `rules`, `platforms` | Settings that apply when the project has certain files or lines, or on one system |
+
+In any value, `%{root}` is the installed package, `%{app}` and `%{runtime}`
+its two folders, `%{data}` the user's data folder (`%{data_url}` as an address
+writes it), `%{port}` the port, `%{version}` the app's version, and
+`%{secret}` and `%{key}` a secret of 128 and of 32 characters made for each
+user on first start.
+
+Whatever the language, the same work is done on what was carried: every
+program and library is found (Mach-O on macOS, ELF on Linux), each library it
+loads from outside the system is brought into the package and the reference
+rewritten to be relative, scripts that name their interpreter by a folder of
+your computer are pointed at the one in the package, everything is signed on
+macOS, and the build fails if anything still refers to a place outside the
+package and the system.
 
 ### What goes in
 
 | In the package | Where it comes from |
 |---|---|
-| Your app's files | The app folder, without what the ignore list names |
-| Its gems, compiled ones included | `Gemfile.lock`, installed into a `vendor/bundle` folder inside the package. Groups `development` and `test` are left out. Nothing is installed on your computer |
-| Ruby | The Ruby that runs `werb dist`, copied with its library and the shared libraries it loads (OpenSSL, libyaml and the like) |
+| `app/` | Your app's folder, without what the ignore list names, and with its dependencies where its own tool puts them (`vendor/bundle`, `python_modules`, `vendor`, `node_modules`). Nothing is installed on your computer |
+| `runtime/` | The interpreter the project uses, copied from your computer |
+| `libs/` | Shared libraries the interpreter and the dependencies load (OpenSSL, ICU, libyaml and the like) |
+| `werb-serve` | Half a megabyte: starts the server, stops it, and knows no language |
 | The runtime | The same half megabyte as a hosted app |
 
 Left out by default: `.git`, `.github`, `.bundle`, `log`, `tmp`, `test`,
 `spec`, `coverage`, `node_modules`, `storage`, `vendor/bundle`, the build and
-dist folders, SQLite files (`*.sqlite3`, `*.sqlite`), `.env` files, `config/master.key`
-and `config/credentials/*.key`. Add your own, written as in a `.gitignore`:
+dist folders, SQLite files (`*.sqlite3`, `*.sqlite`), `.env` files,
+`config/master.key` and `config/credentials/*.key`, and for each language its
+own (virtual environments and `__pycache__`, Composer's `vendor`, which the
+install step makes again). Add your own, written as in a `.gitignore`:
 
 ```ruby
 app.bundle ignore: ["docs", "*.psd", "/design"]              # more to leave out
-app.bundle without: ["development", "test", "staging"]       # gem groups to leave out
+app.bundle without: ["development", "test", "staging"]       # Ruby: gem groups to leave out
 ```
 
 Everything in the package can be read by whoever installs it. Do not ship a
@@ -509,82 +646,91 @@ was one). If it fails the app shows why and does not start, and it runs again
 next time.
 
 The same folder holds `server.log` (what the server printed since it last
-started), `secret_key_base` (made once, private to the user) and `version`.
+started), `secret` (made once, private to the user) and `version`.
 
 ### How it runs
 
-When the app is opened, the runtime picks a free port, starts the Ruby inside
-the package on your server command, shows the splash until the port answers,
-and then shows the app. When the window closes, or the app is quit or killed,
-the server stops; a server never outlives its window. If the server stops
-before it answers, the window shows the end of its log and where the log is.
+When the app is opened, the runtime picks a free port and starts
+`werb-serve`, a second small program compiled from Ruby like the runtime
+itself. It sets the environment, runs the setup command if the version is
+new, and starts your server command with the interpreter inside the package.
+The window shows the splash until the port answers, and then the app. When
+the window closes, or the app is quit or killed outright, `werb-serve` stops
+the server and everything the server started; a server never outlives its
+window. If the server stops before it answers, the window shows the end of
+its log and where the log is.
 
-The server gets a production environment:
+Every server is given:
 
 | Variable | Value |
 |---|---|
 | `WERB_DATA` | The user's data folder |
 | `PORT`, `WERB_PORT` | The port to listen on (also `%{port}` in `app.server`) |
-| `RAILS_ENV`, `RACK_ENV`, `APP_ENV`, `HANAMI_ENV` | `production` |
-| `DATABASE_URL` | Hanami apps with SQLite only: `sqlite://<WERB_DATA>/production.sqlite` |
-| `SECRET_KEY_BASE` | Made on first start, kept in the data folder |
-| `RAILS_SERVE_STATIC_FILES`, `RAILS_LOG_TO_STDOUT` | `1` |
-| `BINDING` | `127.0.0.1` |
-| `PIDFILE`, `BOOTSNAP_CACHE_DIR` | Inside the data folder |
-| `WERB_VERSION` | `app.version` |
+| `WERB_SECRET` | 128 random characters, made on first start and kept in the data folder |
+| `WERB_VERSION`, `WERB_ROOT` | `app.version`, and where the app is installed |
 
-The server must listen on `127.0.0.1` only, so that nothing else on the
-network can reach it; `werb build` checks that `app.server` says so.
+and each kind of app what it expects besides: `RAILS_ENV`, `RACK_ENV`,
+`APP_ENV`, `HANAMI_ENV` and `NODE_ENV` as `production`, `SECRET_KEY_BASE`,
+Laravel's `APP_KEY`, `DATABASE_URL` for Hanami, `DB_DATABASE` for Laravel,
+`HOST=127.0.0.1` for Node, and the variables that keep each interpreter to
+the package (`PYTHONHOME`, `PHPRC`, `GEM_HOME` and the like).
 
 ### Size
 
-Ruby and its library are about 30 MB before any of your code, so this mode is
-tens of megabytes where a hosted app is half of one. Measured:
+An interpreter and its library are tens of megabytes before any of your code,
+so this mode is far from the half megabyte of a hosted app. Measured on an
+Apple M2 with Homebrew's interpreters, the same notes page in each:
 
-| App | System, Ruby | Installed | Download |
-|---|---|---:|---:|
-| Sinatra + SQLite (4 gems) | macOS arm64, Ruby 4.0 | 37 MB | 13.9 MB `.dmg` |
-| Sinatra + SQLite (4 gems) | macOS arm64, Ruby 3.4 | 42 MB | 15.7 MB `.dmg` |
-| Sinatra + SQLite (4 gems) | macOS Intel, Ruby 3.4 | 40 MB | 16.0 MB `.dmg` |
-| Sinatra + SQLite (4 gems) | Windows x64, Ruby 3.4 | 36 MB | 14.3 MB Setup |
-| Sinatra + SQLite (4 gems) | Linux x86_64, Ruby 3.4 | 36 MB | 13.1 MB `.deb` |
-| Sinatra + SQLite (4 gems) | Linux arm64, Ruby 3.4 | 34 MB | 12.8 MB `.deb` |
-| Rails 8.1 + SQLite, as `rails new` makes it | macOS arm64, Ruby 4.0 | 96 MB | 32.0 MB `.dmg` |
-| Hanami 3.0 + SQLite, as `hanami new` makes it (no assets) | macOS arm64, Ruby 4.0 | 69 MB | 22.1 MB `.dmg` |
+| App | Interpreter | Installed | `.dmg` | First page |
+|---|---|---:|---:|---:|
+| Sinatra 4.2 | Ruby 4.0 | 38 MB | 14.7 MB | 0.4 s |
+| Hanami 3.0, as `hanami new` makes it (no assets) | Ruby 4.0 | 69 MB | 22.3 MB | 0.9 s |
+| Rails 8.1, as `rails new` makes it | Ruby 4.0 | 97 MB | 32.2 MB | 1.3 s (3.3 s on the very first start) |
+| Django 6.1 with gunicorn | Python 3.14 | 62 MB | 20.1 MB | 0.5 s (2.4 s on the very first start) |
+| Laravel 13 | PHP 8.5 | 115 MB | 38.7 MB | 0.5 s |
+| Node's own http and sqlite | Node 26 | 123 MB | 37.9 MB | 0.4 s |
+| Python's own http.server and sqlite3, described in `werb.rb` | Python 3.14 | 39 MB | 13.8 MB | 0.4 s |
 
-On the same Mac the Sinatra app's first page is on screen about 0.6 seconds
-after opening, the Hanami app's after about 1.1 seconds, and the Rails app's
-after about 1.7 seconds (4.4 on the very first start, which also creates its
-databases).
+Homebrew's Node and PHP are built against many shared libraries (ICU alone is
+33 MB), which all travel; an interpreter built as one program is smaller. On
+Linux and Windows in CI, the Sinatra app with Ruby 3.4 is a 13 MB `.deb` and a
+14 MB Setup, and the Node app a 39 MB `.deb`.
 
 ### Limits
 
 - **Desktop only**: macOS, Windows and Linux.
-- **Built on the system it is for.** The package carries the Ruby and the
-  compiled gems of the computer that builds it, so a macOS app is built on a
-  Mac, a Windows app on Windows, a Linux app on Linux, each for its own
-  processor. Hosted apps still build for every system from one machine. To
-  cover all three, build in CI: this repository's own workflow does
-  (`bundled-build` in `.github/workflows/ci.yml`).
-- **Ruby apps.** The bundled Ruby is the one from rbenv, asdf, mise, Homebrew,
-  ruby-build, `ruby/setup-ruby` or RubyInstaller that runs `werb dist`. A
-  Ruby installed by a Linux distribution's own packages is laid out
-  differently and is refused. Apps in other languages stay hosted.
+- **Built on the system it is for.** The package carries the interpreter and
+  the compiled dependencies of the computer that builds it, so a macOS app is
+  built on a Mac, a Windows app on Windows, a Linux app on Linux, each for
+  its own processor. Hosted apps still build for every system from one
+  machine. To cover all three, build in CI: this repository's own workflow
+  does (`bundled-build` in `.github/workflows/ci.yml`).
+- **What has been tried.** Ruby on all three systems. Python, PHP and Node
+  on macOS with Homebrew's builds, and Node on Linux as well. Python and PHP
+  on Linux, and anything but Ruby on Windows, are described but have not
+  been run: expect to adjust the description. An interpreter installed by a
+  Linux distribution's own packages keeps its parts in shared places
+  (`/usr`), which Ruby's description refuses.
+- **The interpreter must be able to run from another folder.** Python, Node
+  and PHP find their own library from where they are; Ruby needs to be told
+  (`RUBYLIB`), which its description does. A PHP extension built as a
+  separate file and switched on in your own `php.ini` is carried, but not
+  switched on: say so in `write`.
 - **SQLite** is the database this is made for: one file in `WERB_DATA`. A
   database that needs its own server is not bundled.
 - **Libraries opened by name at run time are not seen.** werb follows what
-  every program and compiled gem is linked to. A gem that looks a library up
-  only when it runs (ruby-vips looking for libvips, for example) will find it
-  on your computer and not on your user's.
+  every program is linked to. A dependency that looks a library up only when
+  it runs (ruby-vips looking for libvips, for example) will find it on your
+  computer and not on your user's.
 - **The app runs on systems as new as the one that built it.** On Linux the
-  C library is the system's own; on macOS the Ruby you bundle was built for a
+  C library is the system's own; on macOS an interpreter was built for a
   macOS version and up (Homebrew's, for the one you are on). Build on the
   oldest release you support.
 - **macOS needs Apple's command line tools** on the build machine (`otool`,
-  `install_name_tool`, `codesign`), which compiling gems needs anyway.
+  `install_name_tool`, `codesign`).
 - **Windows Setup unpacks with the `tar` that is part of Windows 10 and 11**,
   shows no progress while it does, and installs under a path of some length:
-  a gem with very long file paths can pass Windows' 260 character limit.
+  a dependency with very long file paths can pass Windows' 260 character limit.
 - **Signing is ad hoc**, as for hosted apps: every program inside is signed
   and the app verifies (`codesign --verify --deep --strict`), but handing it
   to others needs your Developer ID and notarization.
@@ -620,10 +766,10 @@ An app can run in three ways:
 - **Hosted.** The window shows your deployed app. None of your code, data or
   secrets ship inside it, and every deploy reaches every user at once. This is
   what `werb build` and `werb dist` produce.
-- **Bundled.** The package holds the app itself, its Ruby and its gems, and
-  the runtime starts that server on the user's computer. This is what
-  `werb build` and `werb dist` produce with `app.bundle true`: see
-  [Bundled apps](#bundled-apps-offline).
+- **Bundled.** The package holds the app itself, the interpreter that runs
+  it and its dependencies, and the runtime has `werb-serve` start that server
+  on the user's computer. This is what `werb build` and `werb dist` produce
+  with `app.bundle true`: see [Bundled apps](#bundled-apps-offline).
 - **Local.** The runtime starts your app's own server on a free port and shows
   that. This is what `werb dev` does while you work.
 
@@ -669,11 +815,12 @@ Werb is young. What is not done yet:
 
 Bundled apps are new. "Verified" means that CI builds a Sinatra and SQLite
 app on that system (Apple Silicon and Intel Macs, x86_64 and arm64 Linux,
-x64 Windows), installs the package on a second machine that was given
-no Ruby of ours, and checks that the page appears, that a record survives
+x64 Windows), installs the package on a second machine that was given no
+Ruby of ours, and checks that the page appears, that a record survives
 quitting, a kill and an upgrade from 1.0.0 to 1.1.0, and that no server is
-left running. Rails and Hanami have been taken through the same steps on
-macOS only.
+left running. A Node app goes through the same on Linux and macOS. Rails,
+Hanami, Django and Laravel have been taken through the same steps on macOS
+only.
 
 ## Vision
 
@@ -715,6 +862,7 @@ bundle exec rake test                              # the gem: settings, commands
 bundle exec rake "smoke[shells/macos-arm64/werb]"  # a runtime: opens a page, checks it appeared
 bundle exec rake packages                          # packages, installs and runs a sample app
 bundle exec rake bundled:packages bundled:journey  # the same for a bundled app: installs 1.0.0, uses it, upgrades to 1.1.0
+bundle exec rake bundled:node                      # a Node app through the same engine
 ```
 
 The runtime's source is in `shell/`, about 1,400 lines of Ruby:
@@ -730,9 +878,11 @@ The runtime's source is in `shell/`, about 1,400 lines of Ruby:
 
 `werb configure` compiles it for this computer.
 
-A bundled app adds two Ruby files of its own, which the app's Ruby runs, not
-Spinel: `lib/werb/bundle/boot.rb` (the environment, the setup command, the
-server) and `lib/werb/bundle/watch.rb` (stops the server when its window is gone).
+A bundled app adds `serve.rb` (with `serve_windows.rb`), compiled to a
+second program, `werb-serve`, which starts and stops the app's server. What
+each language needs is data, in `lib/werb/runtimes.rb`; `lib/werb/plan.rb`
+works out which description fits a project and `lib/werb/bundle.rb` carries
+it out.
 
 On Windows the runtime loads Microsoft's `WebView2Loader.dll`, which ships
 beside it under Microsoft's licence. It is the one file here that is not ours.
