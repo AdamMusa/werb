@@ -26,8 +26,15 @@ module Win
   ffi_struct :Out, [[:value, :ptr]]
   ffi_struct :Count, [[:value, :uint32]]
 
+  # MINMAXINFO.ptMinTrackSize follows three POINTs, each two 32-bit coordinates.
+  ffi_read_i32 :min_track_width, 24
+  ffi_read_i32 :min_track_height, 28
+  ffi_write_i32 :set_min_track_width, 24
+  ffi_write_i32 :set_min_track_height, 28
+  ffi_const :WINDOW_STYLE, 0x00cf_0000 # ordinary resizable window
+
   # Ruby methods that Windows calls back.
-  ffi_callback :window_event, [:ptr, :uint32, :size_t, :size_t], :size_t
+  ffi_callback :window_event, [:ptr, :uint32, :size_t, :ptr], :size_t
   ffi_callback :com_query, [:ptr, :ptr, :ptr], :int
   ffi_callback :com_count, [:ptr], :int
   ffi_callback :com_result, [:ptr, :int, :ptr], :int
@@ -102,9 +109,11 @@ module Win
 
   ffi_func :SetProcessDpiAwarenessContext, [:size_t], :bool
   ffi_func :GetDpiForSystem, [], :uint32
+  ffi_func :GetDpiForWindow, [:ptr], :uint32
+  ffi_func :AdjustWindowRectExForDpi, [:ptr, :uint32, :bool, :uint32, :uint32], :bool
   ffi_func :RegisterClassExW, [:ptr], :uint16
   ffi_func :CreateWindowExW, [:uint32, :ptr, :ptr, :uint32, :int, :int, :int, :int, :ptr, :ptr, :ptr, :ptr], :ptr
-  ffi_func :DefWindowProcW, [:ptr, :uint32, :size_t, :size_t], :size_t
+  ffi_func :DefWindowProcW, [:ptr, :uint32, :size_t, :ptr], :size_t
   ffi_func :ShowWindow, [:ptr, :int], :bool
   ffi_func :GetClientRect, [:ptr, :ptr], :bool
   ffi_func :SetWindowTextW, [:ptr, :ptr], :bool
@@ -361,9 +370,28 @@ end
 
 # ── events from the window ──
 
+# Windows asks for the outside size in pixels. Include the title bar and
+# borders at the current monitor's scale, keeping the system's own minimum.
+def minimum_window_size(window, info)
+  dpi = Win.GetDpiForWindow(window)
+  dpi = Win.GetDpiForSystem if dpi == 0
+  rect = Win.Rect_new
+  Win.Rect_set_right(rect, ($min_width * dpi + 95) / 96)
+  Win.Rect_set_bottom(rect, ($min_height * dpi + 95) / 96)
+  Win.AdjustWindowRectExForDpi(rect, Win::WINDOW_STYLE, false, 0, dpi)
+  width = Win.Rect_get_right(rect) - Win.Rect_get_left(rect)
+  height = Win.Rect_get_bottom(rect) - Win.Rect_get_top(rect)
+  Win.free(rect)
+  Win.set_min_track_width(info, width) if $min_width > 0 && width > Win.min_track_width(info)
+  Win.set_min_track_height(info, height) if $min_height > 0 && height > Win.min_track_height(info)
+end
+
 def window_event(window, message, a, b)
   if message == 5 # resized
     fit_view
+    0
+  elsif message == 0x24 && ($min_width > 0 || $min_height > 0) # WM_GETMINMAXINFO
+    minimum_window_size(window, b)
     0
   elsif message == 7 # focused: pass the keyboard to the page
     com_call($controller, Win::MOVE_FOCUS, nil, nil, nil) if $controller != nil
@@ -393,8 +421,10 @@ $arguments = nil
 
 module Desktop
   # Opens the window and shows the splash page. icon_path may be empty.
-  def self.open(title, width, height, icon_path, splash_html)
+  def self.open(title, width, height, min_width, min_height, icon_path, splash_html)
     $app_name = title
+    $min_width = min_width
+    $min_height = min_height
     Win.SetProcessDpiAwarenessContext(-4) # sharp on high-density screens
     scale = Win.GetDpiForSystem
     Win.CoInitializeEx(nil, 2)
@@ -409,8 +439,8 @@ module Desktop
     Win.WindowClass_set_background(window_class, 6) # the standard window colour
     Win.WindowClass_set_name(window_class, name)
     Win.RegisterClassExW(window_class)
-    # 0x00cf0000 = an ordinary resizable window; -2147483648 = "you choose the position"
-    $window = Win.CreateWindowExW(0, name, wide(title), 0x00cf_0000, -2_147_483_648, -2_147_483_648,
+    # -2147483648 = "you choose the position"
+    $window = Win.CreateWindowExW(0, name, wide(title), Win::WINDOW_STYLE, -2_147_483_648, -2_147_483_648,
                                   width * scale / 96, height * scale / 96, nil, nil, instance, nil)
     set_icon(icon_path)
     load_html(splash_html)

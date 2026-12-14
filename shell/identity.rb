@@ -26,7 +26,7 @@ end
 # Name, icon, splash and window size: from desktop.conf when there is one,
 # otherwise from the app folder itself.
 class Identity
-  attr_reader :name, :url, :icon_path, :width, :height
+  attr_reader :name, :url, :icon_path, :width, :height, :min_width, :min_height
 
   def initialize(base, config_file, default_name)
     @settings = read_settings(config_file)
@@ -41,6 +41,10 @@ class Identity
     end
     @width = (@settings["window.width"] || "1100").to_i
     @height = (@settings["window.height"] || "760").to_i
+    @min_width = (@settings["window.min_width"] || "0").to_i
+    @min_height = (@settings["window.min_height"] || "0").to_i
+    @width = @min_width if @width < @min_width
+    @height = @min_height if @height < @min_height
     @base = base
   end
 

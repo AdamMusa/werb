@@ -3,7 +3,7 @@
 # comes from desktop_macos.rb, desktop_linux.rb or desktop_windows.rb, which
 # must define:
 #
-#   Desktop.open(title, width, height, icon_path, splash_html)
+#   Desktop.open(title, width, height, min_width, min_height, icon_path, splash_html)
 #   Desktop.load_url(url)        Desktop.load_html(html)
 #   Desktop.start_polling        calls check_server every 20 ms until it is true
 #   Desktop.port_open?(port)     Desktop.free_port
