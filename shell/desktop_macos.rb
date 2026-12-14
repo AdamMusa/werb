@@ -11,6 +11,7 @@ module ObjC
   ffi_cflags "-framework Cocoa -framework WebKit -Wl,-dead_strip"
 
   ffi_struct :Rect, [[:x, :double], [:y, :double], [:w, :double], [:h, :double]]
+  ffi_struct :Point, [[:x, :double], [:y, :double]]
   ffi_struct :Flag, [[:value, :int8]]
 
   ffi_func :objc_getClass, [:str], :ptr
@@ -23,10 +24,12 @@ module ObjC
   ffi_callback :event2, [:ptr, :ptr, :ptr, :ptr], :void
   ffi_callback :event4, [:ptr, :ptr, :ptr, :ptr, :ptr, :ptr], :void
   ffi_callback :question1, [:ptr, :ptr, :ptr], :bool
+  ffi_callback :answer4, [:ptr, :ptr, :ptr, :ptr, :ptr, :ptr], :ptr
   attach_function :add_event1, :class_addMethod, [:pointer, :pointer, :event1, :string], :bool
   attach_function :add_event2, :class_addMethod, [:pointer, :pointer, :event2, :string], :bool
   attach_function :add_event4, :class_addMethod, [:pointer, :pointer, :event4, :string], :bool
   attach_function :add_question1, :class_addMethod, [:pointer, :pointer, :question1, :string], :bool
+  attach_function :add_answer4, :class_addMethod, [:pointer, :pointer, :answer4, :string], :bool
 
   # One entry per shape of message: Objective-C has a single "send" function
   # whose arguments depend on the message.
@@ -41,6 +44,7 @@ module ObjC
   attach_function :msg_long, :objc_msgSend, [:pointer, :pointer], :long
   attach_function :msg_window, :objc_msgSend, [:pointer, :pointer, :Rect, :long, :long, :bool], :pointer
   attach_function :msg_rect_p, :objc_msgSend, [:pointer, :pointer, :Rect, :pointer], :pointer
+  attach_function :msg_point, :objc_msgSend, [:pointer, :pointer, :Point], :Point
   attach_function :msg_timer, :objc_msgSend, [:pointer, :pointer, :double, :pointer, :pointer, :pointer, :bool], :pointer
 end
 
@@ -86,9 +90,70 @@ def page_finished(shell, command, webview, navigation)
   page_loaded(ruby_string(ObjC.msg(ObjC.msg(webview, selector("URL")), selector("absoluteString"))))
 end
 
+# Each web view titles the window that holds it.
 def title_changed(shell, command, key_path, object, change, context)
-  title = ruby_string(ObjC.msg($webview, selector("title")))
-  ObjC.msg_p($window, selector("setTitle:"), ns_string(title.empty? ? $app_name : title))
+  window = ObjC.msg(object, selector("window"))
+  return if window == nil
+
+  title = ruby_string(ObjC.msg(object, selector("title")))
+  ObjC.msg_p(window, selector("setTitle:"), ns_string(title.empty? ? $app_name : title))
+end
+
+def make_window(frame)
+  # 15 = titled, closable, miniaturisable, resizable; 2 = buffered.
+  window = ObjC.msg_window(ObjC.msg(objc_class("NSWindow"), selector("alloc")), selector("initWithContentRect:styleMask:backing:defer:"), frame, 15, 2, false)
+  ObjC.msg_p(window, selector("setTitle:"), ns_string($app_name))
+  ObjC.msg_l(window, selector("setReleasedWhenClosed:"), 0)
+  window
+end
+
+def make_webview(frame, configuration)
+  webview = ObjC.msg_rect_p(ObjC.msg(objc_class("WKWebView"), selector("alloc")), selector("initWithFrame:configuration:"), frame, configuration)
+  ObjC.msg_p(webview, selector("setNavigationDelegate:"), $shell)
+  ObjC.msg_p(webview, selector("setUIDelegate:"), $shell)
+  ObjC.msg_pplp(webview, selector("addObserver:forKeyPath:options:context:"), $shell, ns_string("title"), 0, nil)
+  webview
+end
+
+# target=_blank links and window.open(): a second window, just below and right
+# of the one that asked. WebKit hands over the configuration (that keeps
+# window.opener working) and loads the page into the web view returned.
+def page_opens_window(shell, command, webview, configuration, action, features)
+  window = make_window($frame)
+  popup = make_webview($frame, configuration)
+  ObjC.msg_p(window, selector("setContentView:"), popup)
+  ObjC.msg_p(window, selector("setDelegate:"), shell)
+  opener = ObjC.msg(webview, selector("window"))
+  if opener == nil
+    ObjC.msg(window, selector("center"))
+  else
+    corner = ObjC.msg_point(opener, selector("cascadeTopLeftFromPoint:"), ObjC.Point_new)
+    ObjC.msg_point(window, selector("cascadeTopLeftFromPoint:"), corner)
+  end
+  ObjC.msg_p(window, selector("makeKeyAndOrderFront:"), nil)
+  popup
+end
+
+# window.close() from the page.
+def page_closed(shell, command, webview)
+  window = ObjC.msg(webview, selector("window"))
+  ObjC.msg(window, selector("close")) if window != nil
+end
+
+# Gives back a second window and its web view once it is closed. The release
+# is deferred to the end of the event so nothing still using them is freed.
+def window_closing(shell, command, notification)
+  window = ObjC.msg(notification, selector("object"))
+  # Closing the first window quits, as it always has; the others close one by one.
+  return ObjC.msg_p($app, selector("terminate:"), nil) if ObjC.msg_long(window, selector("windowNumber")) == $window_number
+
+  webview = ObjC.msg(window, selector("contentView"))
+  ObjC.msg_pp(webview, selector("removeObserver:forKeyPath:"), shell, ns_string("title"))
+  ObjC.msg_p(webview, selector("setNavigationDelegate:"), nil)
+  ObjC.msg_p(webview, selector("setUIDelegate:"), nil)
+  ObjC.msg_p(window, selector("setDelegate:"), nil)
+  ObjC.msg(webview, selector("autorelease"))
+  ObjC.msg(window, selector("autorelease"))
 end
 
 def quit_when_window_closes(shell, command, application) = true
@@ -172,6 +237,9 @@ module Desktop
     ObjC.add_event1(shell_class, selector("pollServer:"), method(:poll_server), "v@:@")
     ObjC.add_event4(shell_class, selector("webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:"), method(:page_alert), "v@:@@@@?")
     ObjC.add_event4(shell_class, selector("webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:"), method(:page_confirm), "v@:@@@@?")
+    ObjC.add_answer4(shell_class, selector("webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:"), method(:page_opens_window), "@@:@@@@")
+    ObjC.add_event1(shell_class, selector("webViewDidClose:"), method(:page_closed), "v@:@")
+    ObjC.add_event1(shell_class, selector("windowWillClose:"), method(:window_closing), "v@:@")
     ObjC.objc_registerClassPair(shell_class)
     $shell = ObjC.msg(shell_class, selector("new"))
     ObjC.msg_p($app, selector("setDelegate:"), $shell)
@@ -188,20 +256,15 @@ module Desktop
     frame = ObjC.Rect_new
     ObjC.Rect_set_w(frame, width.to_f)
     ObjC.Rect_set_h(frame, height.to_f)
-    # 15 = titled, closable, miniaturisable, resizable; 2 = buffered.
-    $window = ObjC.msg_window(ObjC.msg(objc_class("NSWindow"), selector("alloc")), selector("initWithContentRect:styleMask:backing:defer:"), frame, 15, 2, false)
-    ObjC.msg_p($window, selector("setTitle:"), ns_string(title))
-    ObjC.msg_l($window, selector("setReleasedWhenClosed:"), 0)
+    $frame = frame
+    $window = make_window(frame)
+    ObjC.msg_p($window, selector("setDelegate:"), $shell)
     ObjC.msg($window, selector("center"))
-
-    configuration = ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new"))
-    $webview = ObjC.msg_rect_p(ObjC.msg(objc_class("WKWebView"), selector("alloc")), selector("initWithFrame:configuration:"), frame, configuration)
-    ObjC.msg_p($webview, selector("setNavigationDelegate:"), $shell)
-    ObjC.msg_p($webview, selector("setUIDelegate:"), $shell)
-    ObjC.msg_pplp($webview, selector("addObserver:forKeyPath:options:context:"), $shell, ns_string("title"), 0, nil)
+    $webview = make_webview(frame, ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new")))
     ObjC.msg_p($window, selector("setContentView:"), $webview)
     load_html(splash_html)
     ObjC.msg_p($window, selector("makeKeyAndOrderFront:"), nil)
+    $window_number = ObjC.msg_long($window, selector("windowNumber"))
     ObjC.msg_l($app, selector("activateIgnoringOtherApps:"), 1)
     note "window created"
   end
