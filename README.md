@@ -4,7 +4,7 @@
 
 **Ship your web app as a native desktop and mobile app.**
 
-A cross-platform webview runtime in pure Ruby. Half a megabyte, no Electron, no Rust.
+A cross-platform webview runtime in pure Ruby. A quarter of a megabyte, no Electron, no Rust.
 
 Werb takes any web app (Rails, Sinatra, Hanami, Django, Laravel, Phoenix,
 Next.js, whatever serves your pages) and makes it a native app for macOS,
@@ -80,7 +80,7 @@ packages the result. Everything further down this page is optional.
 - **Pure Ruby, top to bottom.** The command-line tool, the packagers and the
   native runtime are all Ruby. There is no C, Rust, Go or JavaScript layer to
   install, read or maintain, and a test in this repository keeps it that way.
-- **Half a megabyte.** The runtime is a single native program of about 0.5 MB.
+- **A quarter of a megabyte.** The runtime is a single native program of 0.25 to 0.45 MB.
   No browser engine is bundled.
 - **No toolchain.** The compiled runtimes ship inside the gem. Building an app
   is packaging, so it needs nothing but Ruby.
@@ -101,11 +101,11 @@ measured the same way on an Apple M2.
 
 | Compared with | werb is smaller | werb builds faster | werb starts faster | werb uses less memory |
 |---|---:|---:|---:|---:|
-| Electron | **564×** | **14×** | **1.53×** | **1.48×** |
-| Ruflet | **177×** | **450×** ¹ | **1.46×** | **1.41×** |
-| Flutter | **83×** | **265×** | **1.42×** | **1.11×** |
-| Tauri 2 | **6.9×** | **556×** | **1.12×** | **1.03×** |
-| Rust (wry + tao) | **1.6×** | **132×** | **1.30×** | **1.04×** |
+| Electron | **1021×** | **14×** | **1.53×** | **1.48×** |
+| Ruflet | **320×** | **450×** ¹ | **1.46×** | **1.41×** |
+| Flutter | **151×** | **265×** | **1.42×** | **1.11×** |
+| Tauri 2 | **12×** | **556×** | **1.12×** | **1.03×** |
+| Rust (wry + tao) | **2.8×** | **132×** | **1.30×** | **1.04×** |
 
 ### Mobile: app size and speed
 
@@ -130,9 +130,9 @@ Every number, how it was measured and every caveat:
 
 | System | Runtime | Web view | Checked on every push |
 |---|---:|---|---|
-| macOS, Apple Silicon and Intel | 0.47 MB | WebKit (built in) | yes |
-| Windows 10 / 11, x64 | 0.47 MB + 0.2 MB loader | WebView2 | yes |
-| Linux, x86_64 and arm64 | 0.54 MB | WebKitGTK 4.1 | yes, Ubuntu 22.04 |
+| macOS, Apple Silicon and Intel | 0.26 MB | WebKit (built in) | yes |
+| Windows 10 / 11, x64 | 0.45 MB + 0.2 MB loader | WebView2 | yes |
+| Linux, x86_64 and arm64 | 0.29 MB | WebKitGTK 4.1 | yes, Ubuntu 22.04 |
 | iOS 15 and later (experimental) | 0.25 MB | WKWebView | yes, in the Simulator |
 | Android 7 and later (experimental) | 0.28 MB | System WebView | yes, in an emulator |
 
@@ -158,7 +158,7 @@ werb does one thing: it bundles one web app into one native app.
 
 - **One app, one window.** werb is not a browser. No tabs, no address bar,
   no bookmarks. Your app brings its own navigation.
-- **Small and fast first.** Half a megabyte and a quick start are the
+- **Small and fast first.** A quarter of a megabyte and a quick start are the
   point. A feature that costs size, memory or start-up time has to earn it.
 - **Ruby all the way down.** The runtime, the packaging and the installers
   are Ruby, compiled with Spinel. No C, Rust, Swift, Kotlin or JavaScript

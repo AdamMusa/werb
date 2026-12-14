@@ -69,14 +69,14 @@ werb dist all   # package it for every system
 
 ```text
 Packaged My App 1.0.0 for macos-arm64, showing https://app.example.com
-  build/macos-arm64/My App.app                    (0.5 MB)
-  dist/My App-1.0.0-macos-arm64.dmg               (0.3 MB)
+  build/macos-arm64/My App.app                    (0.2 MB)
+  dist/My App-1.0.0-macos-arm64.dmg               (0.1 MB)
 Packaged My App 1.0.0 for windows-x86_64, showing https://app.example.com
   build/windows-x86_64/My App                     (0.6 MB)
   dist/My App-1.0.0-windows-x86_64-setup.exe      (0.6 MB)
 Packaged My App 1.0.0 for linux-x86_64, showing https://app.example.com
-  build/linux-x86_64/my-app                       (0.5 MB)
-  dist/my-app_1.0.0_amd64.deb                     (0.3 MB)
+  build/linux-x86_64/my-app                       (0.3 MB)
+  dist/my-app_1.0.0_amd64.deb                     (0.1 MB)
 ```
 
 ## Phones

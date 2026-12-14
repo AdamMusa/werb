@@ -223,3 +223,18 @@ RUFLET_RUBY_RUNTIME_PATH=/path/to/ruby_runtime ruflet/build.sh
 ruby harness.rb            # writes results.json, screenshots/
 ruby report.rb             # prints the tables
 ```
+
+## Size measured again, 14 December 2026
+
+werb's runtime is now compiled as one whole, with unused code removed
+(`rake shell`). The same app (`app.splash false`, <https://alkimist.dev/>),
+built with `werb build macos` from the `small-desktop` branch, measured the
+same way:
+
+| Tool | App bytes (sum of files) | `du -sk` (KB) | Zip bytes |
+| --- | ---: | ---: | ---: |
+| werb | 258011 | 264 | 137894 |
+
+That is 0.26 MB for the app and 0.14 MB to download (0.47 MB and 0.24 MB
+above). Start-up time and memory were not measured again; the numbers above
+were taken with the larger runtime.

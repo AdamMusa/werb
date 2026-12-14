@@ -8,7 +8,7 @@ werb does one thing: it bundles one web app into one native app.
 
 - **One app, one window.** werb is not a browser. No tabs, no address bar,
   no bookmarks. Your app brings its own navigation.
-- **Small and fast first.** Half a megabyte and a quick start are the
+- **Small and fast first.** A quarter of a megabyte and a quick start are the
   point. A feature that costs size, memory or start-up time has to earn it.
 - **Ruby all the way down.** The runtime, the packaging and the installers
   are Ruby, compiled with Spinel. No C, Rust, Swift, Kotlin or JavaScript

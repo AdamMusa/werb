@@ -6,7 +6,7 @@
    werb.rb ──▶ werb dist ──▶  .dmg  ·  Setup.exe  ·  .deb
                                   │
                          ┌────────┴─────────┐
-                         │   werb runtime   │   ~0.5 MB · Ruby compiled by Spinel
+                         │   werb runtime   │   ~0.26 MB · Ruby compiled by Spinel
                          └────────┬─────────┘
                                   │  calls the operating system directly
                          ┌────────┴─────────┐
@@ -38,11 +38,11 @@ A packaged app can run in two ways:
 
 | System | Runtime | Webview | Verified in CI on |
 |---|---|---|---|
-| macOS, Apple Silicon | 0.47 MB | WebKit (built in) | macOS, Apple Silicon |
-| macOS, Intel | 0.48 MB | WebKit (built in) | macOS, Intel |
-| Windows 10 / 11, x64 | 0.47 MB + 0.2 MB loader | WebView2 | Windows Server |
-| Linux, x86_64 | 0.53 MB | WebKitGTK 4.1 | Ubuntu 22.04 |
-| Linux, arm64 | 0.60 MB | WebKitGTK 4.1 | Ubuntu 22.04 |
+| macOS, Apple Silicon | 0.26 MB | WebKit (built in) | macOS, Apple Silicon |
+| macOS, Intel | 0.24 MB | WebKit (built in) | macOS, Intel |
+| Windows 10 / 11, x64 | 0.45 MB + 0.2 MB loader | WebView2 | Windows Server |
+| Linux, x86_64 | 0.28 MB | WebKitGTK 4.1 | Ubuntu 22.04 |
+| Linux, arm64 | 0.29 MB | WebKitGTK 4.1 | Ubuntu 22.04 |
 
 Every push runs each runtime on its own system and checks that a page appears,
 then installs each package the way a user would (opens the disk image,

@@ -30,9 +30,9 @@ computer, and then reports what is ready:
 Spinel (compiles werb's Ruby runtime to a native program):
   ready: ~/.werb/spinel/spinel
 Runtimes (the compiled program inside every app):
-  macos-arm64      ready: shipped with the gem, 456 KB
-  windows-x86_64   ready: shipped with the gem, 457 KB
-  linux-x86_64     ready: shipped with the gem, 522 KB
+  macos-arm64      ready: shipped with the gem, 250 KB
+  windows-x86_64   ready: shipped with the gem, 439 KB
+  linux-x86_64     ready: shipped with the gem, 275 KB
   …
 Packages `werb dist` can make here:
   macOS   .dmg           ready: uses hdiutil

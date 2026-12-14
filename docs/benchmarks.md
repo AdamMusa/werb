@@ -13,11 +13,11 @@ rotation so that network swings fall on every tool alike.
 
 | Compared with | werb is smaller | werb builds faster | werb starts faster | werb uses less memory |
 |---|---:|---:|---:|---:|
-| Electron | **564×** | **14×** | **1.53×** | **1.48×** |
-| Ruflet | **177×** | **450×** ¹ | **1.46×** | **1.41×** |
-| Flutter | **83×** | **265×** | **1.42×** | **1.11×** |
-| Tauri 2 | **6.9×** | **556×** | **1.12×** | **1.03×** |
-| Rust (wry + tao) | **1.6×** | **132×** | **1.30×** | **1.04×** |
+| Electron | **1021×** | **14×** | **1.53×** | **1.48×** |
+| Ruflet | **320×** | **450×** ¹ | **1.46×** | **1.41×** |
+| Flutter | **151×** | **265×** | **1.42×** | **1.11×** |
+| Tauri 2 | **12×** | **556×** | **1.12×** | **1.03×** |
+| Rust (wry + tao) | **2.8×** | **132×** | **1.30×** | **1.04×** |
 
 *Smaller*: size of the app. *Builds faster*: from source to a runnable app.
 *Starts faster*: launch to page loaded. *Less memory*: the app with its web
@@ -53,12 +53,16 @@ drives Finder to lay out the disk image, and Finder did not answer.
 
 | | App size | Compared with werb | Download | Engines shipped inside | To build it you install |
 |---|---:|---:|---:|---|---|
-| **werb** | **0.47 MB** | baseline | **0.24 MB** | none | Ruby |
-| Rust (wry + tao) | 0.72 MB | 1.6× larger | 0.35 MB | none | Rust, Xcode tools |
-| Tauri 2 | 3.2 MB | 6.9× larger | 1.3 MB | none | Rust, Node, Xcode tools |
-| Flutter | 38.8 MB | 83× larger | 15.5 MB | Flutter's own rendering engine | Flutter SDK, Xcode |
-| Ruflet | 82.5 MB | 177× larger | 32.3 MB | Flutter's engine and a Ruby runtime | Ruby, Flutter SDK, Xcode, CocoaPods |
-| Electron | 263.6 MB | 564× larger | 119.2 MB | a whole browser (Chromium) and Node | Node |
+| **werb** | **0.26 MB** | baseline | **0.14 MB** | none | Ruby |
+| Rust (wry + tao) | 0.72 MB | 2.8× larger | 0.35 MB | none | Rust, Xcode tools |
+| Tauri 2 | 3.2 MB | 12× larger | 1.3 MB | none | Rust, Node, Xcode tools |
+| Flutter | 38.8 MB | 151× larger | 15.5 MB | Flutter's own rendering engine | Flutter SDK, Xcode |
+| Ruflet | 82.5 MB | 320× larger | 32.3 MB | Flutter's engine and a Ruby runtime | Ruby, Flutter SDK, Xcode, CocoaPods |
+| Electron | 263.6 MB | 1021× larger | 119.2 MB | a whole browser (Chromium) and Node | Node |
+
+werb's size was measured again on 14 December 2026, after its runtime was
+compiled as one whole with unused code removed (0.47 MB before). The start-up
+and memory numbers below were taken with the larger runtime.
 
 All six draw the page with a web view; five of them use the one built into
 macOS (Flutter and Ruflet through a plugin, on top of the engine they ship for
