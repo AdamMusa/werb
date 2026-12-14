@@ -220,8 +220,12 @@ module Werb
       end
     end
 
+    # The files this class brought into the package. The runtime itself and
+    # its settings are the builder's, and what the runtime loads (the system's
+    # web view) is the system's.
     def package_files
-      Dir.glob(File.join(@folder, "**", "*"), File::FNM_DOTMATCH).select { File.file?(_1) && !File.symlink?(_1) }.sort
+      Dir.glob(File.join(@folder, "{app,runtime,libs}", "**", "*"), File::FNM_DOTMATCH).select { File.file?(_1) && !File.symlink?(_1) }.sort +
+        Dir.glob(File.join(@folder, "werb-serve*"))
     end
 
     def binaries(magic) = package_files.select { File.size(_1) >= 4 && magic.include?(File.binread(_1, 4)) }

@@ -620,6 +620,7 @@ class WerbTest < Minitest::Test
   end
 
   def test_what_runs_an_app_is_found_from_its_start_command_and_its_files
+    skip "lays out programs the Unix way" if Gem.win_platform?
     Dir.mktmpdir do |dir|
       dir = File.realpath(dir)
       bin = "#{dir}/tools"
