@@ -550,10 +550,12 @@ tens of megabytes where a hosted app is half of one. Measured:
 | Sinatra + SQLite (4 gems) | Linux x86_64, Ruby 3.4 | 36 MB | 13.1 MB `.deb` |
 | Sinatra + SQLite (4 gems) | Linux arm64, Ruby 3.4 | 34 MB | 12.8 MB `.deb` |
 | Rails 8.1 + SQLite, as `rails new` makes it | macOS arm64, Ruby 4.0 | 96 MB | 32.0 MB `.dmg` |
+| Hanami 3.0 + SQLite, as `hanami new` makes it (no assets) | macOS arm64, Ruby 4.0 | 69 MB | 22.1 MB `.dmg` |
 
 On the same Mac the Sinatra app's first page is on screen about 0.6 seconds
-after opening, and the Rails app's after about 1.7 seconds (4.4 on the very
-first start, which also creates its databases).
+after opening, the Hanami app's after about 1.1 seconds, and the Rails app's
+after about 1.7 seconds (4.4 on the very first start, which also creates its
+databases).
 
 ### Limits
 
@@ -670,7 +672,8 @@ app on that system (Apple Silicon and Intel Macs, x86_64 and arm64 Linux,
 x64 Windows), installs the package on a second machine that was given
 no Ruby of ours, and checks that the page appears, that a record survives
 quitting, a kill and an upgrade from 1.0.0 to 1.1.0, and that no server is
-left running. Rails has been taken through the same steps on macOS only.
+left running. Rails and Hanami have been taken through the same steps on
+macOS only.
 
 ## Vision
 
