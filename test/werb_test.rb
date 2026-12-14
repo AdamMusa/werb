@@ -658,7 +658,7 @@ class WerbTest < Minitest::Test
       File.write("#{dir}/app/mysite/wsgi.py", "")
       File.write("#{dir}/app/mysite/settings.py", "DEBUG = True\n")
       django = plan.call(nil, "manage.py" => "", "requirements.txt" => "Django==5.1\ngunicorn==23.0\n")
-      assert_equal ["Django", "mysite", "python -m gunicorn %{project}.wsgi --bind 127.0.0.1:%{port}", "python manage.py migrate --noinput"],
+      assert_equal ["Django", "mysite", "python -m gunicorn %{project}.wsgi --bind 127.0.0.1:%{port} --threads 4", "python manage.py migrate --noinput"],
                    [django.framework, django.located["project"], django["server"], django["setup"]]
       laravel = plan.call(nil, "artisan" => "", "composer.json" => "{}")
       assert_equal ["Laravel", "php artisan migrate --force", "%{data}/storage"], [laravel.framework, laravel["setup"], laravel.table("env")["LARAVEL_STORAGE_PATH"]]

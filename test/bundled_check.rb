@@ -167,8 +167,11 @@ begin
     form = page.body[/<form[^>]*>.*?<\/form>/m].to_s
     action = form[/<form[^>]*action="([^"]+)"/, 1] || options[:form]
     fields = { options[:field] => options[:note] }
-    token = form[/name="authenticity_token"[^>]*value="([^"]+)"/, 1] || form[/value="([^"]+)"[^>]*name="authenticity_token"/, 1]
-    fields["authenticity_token"] = token.gsub("&amp;", "&").gsub("&#43;", "+").gsub("&#x2F;", "/").gsub("&#x3D;", "=") if token
+    # what the form carries unseen (a token against forged requests, in any framework's name for it)
+    form.scan(/<input[^>]*type="hidden"[^>]*>/).each do |input|
+      name, value = input[/name="([^"]+)"/, 1], input[/value="([^"]*)"/, 1]
+      fields[name] = value.gsub("&amp;", "&").gsub("&#43;", "+").gsub("&#x2F;", "/").gsub("&#x3D;", "=") if name && value
+    end
     post = Net::HTTP::Post.new(action)
     post.set_form_data(fields)
     cookies = page.get_fields("set-cookie").to_a.map { |cookie| cookie.split(";").first }
@@ -181,7 +184,7 @@ begin
   puts list.call.lines.map { |entry| "      #{entry}" }.join
   # The sample app reports the Ruby files it has loaded from anywhere but the app itself.
   outside = list.call[/^loaded_from_outside_the_app=(.*)$/, 1]
-  check "every Ruby file the server has loaded is inside the app", outside.to_i == 0, outside if outside
+  check "every source file the server has loaded is inside the app", outside.to_i == 0, outside if outside
   if options[:setups]
     recorded = File.exist?(File.join(data, "setups.txt")) ? File.read(File.join(data, "setups.txt")).lines.map { |entry| entry.split.first } : []
     check "the setup command ran for #{options[:setups].join(", ")} and only then", recorded == options[:setups], recorded.join(",")

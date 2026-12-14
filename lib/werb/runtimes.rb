@@ -169,7 +169,8 @@ module Werb
                        "\"NAME\": Path(os.environ.get(\"WERB_DATA\", BASE_DIR)) / \"db.sqlite3\"}}\nand take SECRET_KEY from os.environ[\"WERB_SECRET\"] and DEBUG off when WERB_DATA is set." }
           ] },
         { "if" => { "files" => ["manage.py"], "contains" => { "requirements.txt" => "^gunicorn" } },
-          "server" => "python -m gunicorn %{project}.wsgi --bind 127.0.0.1:%{port}" }
+          # with threads: a web view keeps connections open, which gunicorn's plain worker would wait on one at a time
+          "server" => "python -m gunicorn %{project}.wsgi --bind 127.0.0.1:%{port} --threads 4" }
       ]
     },
 
@@ -191,11 +192,15 @@ module Werb
       "install" => ["%{program} %{composer} install --no-dev --no-interaction --optimize-autoloader"],
       "env" => { "PHPRC" => "%{runtime}", "PHP_INI_SCAN_DIR" => "" },
       "folders" => ["tmp"],
-      "ignore" => ["/vendor"],
+      "ignore" => ["/vendor", "/tests"],
       "rules" => [
         { "name" => "Laravel", "if" => { "files" => ["artisan"] },
-          # PHP's own server with Laravel's router, as `artisan serve` runs it, in one process
-          "server" => "php -S 127.0.0.1:%{port} -t public vendor/laravel/framework/src/Illuminate/Foundation/resources/server.php",
+          # PHP's own server, as `artisan serve` runs it, in one process. The
+          # router does what Laravel's does: a file of public/ is served as it
+          # is, everything else goes to index.php.
+          "server" => "php -S 127.0.0.1:%{port} -t public werb_router.php",
+          "write" => { "app/werb_router.php" => "<?php\n$public = __DIR__.'/public';\n$uri = urldecode(parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH) ?? '');\n" \
+                                                "if ($uri !== '/' && file_exists($public.$uri)) {\n    return false;\n}\nrequire_once $public.'/index.php';\n" },
           "setup" => "php artisan migrate --force",
           "env" => { "APP_ENV" => "production", "APP_DEBUG" => "false", "APP_KEY" => "%{key}", "APP_URL" => "http://127.0.0.1:%{port}",
                      "LOG_CHANNEL" => "stderr", "DB_CONNECTION" => "sqlite", "DB_DATABASE" => "%{data}/database.sqlite",

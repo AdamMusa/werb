@@ -150,7 +150,7 @@ module Werb
       kept.each { |inside, saved| Bundle.copy_tree(saved, inside) if File.directory?(saved) }
       environment = clean_environment.merge(@plan.table("install_env").transform_values { fill(_1) })
       @plan.list("install").each do |command|
-        words = Shellwords.split(fill(command))
+        words = Shellwords.split(command).map { fill(_1) } # a path with a space in it stays one word
         output, status = Open3.capture2e(environment, *words, chdir: @app)
         raise Error, "#{command.gsub("%{program} ", "")} failed:\n#{output.lines.last(25).join}" unless status.success?
       end
@@ -260,7 +260,7 @@ module Werb
     def relocate_macos
       require "pathname"
       libs = File.join(@folder, "libs")
-      pending, seen, copied = binaries(MACH_O), {}, {}
+      pending, seen, copied, @origins = binaries(MACH_O), {}, {}, {}
       until pending.empty?
         binary = pending.shift
         next if seen[binary]
@@ -279,6 +279,7 @@ module Werb
               copy = File.join(libs, "#{copied.size}-#{File.basename(library)}") if File.exist?(copy)
               FileUtils.cp(source, copy)
               File.chmod(0o755, copy)
+              @origins[copy] = source
               pending << copy
               copy
             end
@@ -318,14 +319,19 @@ module Werb
       candidates.find { File.file?(_1) }
     end
 
-    # The file on this computer a load name stands for.
+    # The file on this computer a load name stands for. A name that begins
+    # with @ is looked for from where the program itself was on this computer:
+    # beside it, and in the folders the program says to search (its rpaths).
     def on_this_computer(library, binary)
       return library if File.file?(library)
-      return unless library.start_with?("@") && @source
+      return unless library.start_with?("@")
 
+      was = @origins[binary] || (@source && binary.start_with?("#{@runtime}/") ? File.join(@source, binary.delete_prefix("#{@runtime}/")) : binary)
+      here = File.dirname(File.exist?(was) ? File.realpath(was) : was)
       name = library.sub(%r{\A@\w+/}, "")
-      origin = File.join(@source, File.dirname(binary.delete_prefix("#{@runtime}/")))
-      [File.join(origin, name), File.join(@source, "lib", File.basename(name)), File.join(@source, File.basename(name))].find { File.file?(_1) }
+      searched = Open3.capture2e("otool", "-l", binary).first.scan(/cmd LC_RPATH\n.*\n\s+path (.+?) \(offset/).flatten
+                      .map { _1.sub(/\A@(loader_path|executable_path)/, here) }
+      [here, *searched, *(@source ? [File.join(@source, "lib"), @source] : [])].flat_map { [File.join(_1, name), File.join(_1, File.basename(name))] }.find { File.file?(_1) }
     end
 
     # Mach-O files that load something from neither the system nor the package: { file => [libraries] }.
