@@ -68,6 +68,7 @@ module Werb
         "server" => @config.bundle_server, "setup" => @config.setup,
         "bundle.without" => @config.bundle_without.join(":"),
         "ruby.lib" => library_folders[0], "ruby.arch" => library_folders[1] }.compact
+        .merge(@config.bundle_environment.transform_keys { "env.#{_1}" })
     end
 
     # The app's own files, without what the ignore list names.

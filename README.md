@@ -308,7 +308,7 @@ end
 | `app.url` | Address the packaged app shows | none (required to build, unless the app is bundled) |
 | `app.server` | Command `werb dev` runs to start the app; `%{port}` is filled in. A bundled app starts with it too | Detected by `werb init` |
 | `app.bundle` | Ship the app itself, with its server, Ruby, gems and database: see [Bundled apps](#bundled-apps-offline) | off |
-| `app.setup` | Bundled apps: command run after installing and after each new version | `bin/rails db:prepare` for Rails, else none |
+| `app.setup` | Bundled apps: command run after installing and after each new version | `bin/rails db:prepare` for Rails, `hanami db migrate` for Hanami, else none |
 | `app.identifier` | Unique id, reverse-domain style | `com.example.<name>` |
 | `app.version` | Three numbers, shown by the system and in file names | `1.0.0` |
 | `app.window` | `width:` and `height:` | 1100 × 760 |
@@ -435,6 +435,26 @@ with `bin/rails server -b 127.0.0.1 -p %{port}` and is set up with
 `bin/rails db:prepare`; `app.server` and `app.setup` change either
 (`app.setup = false` for none). Assets are precompiled into the package.
 
+**Hanami**
+
+```ruby
+# config/werb.rb
+Werb.configure do |app|
+  app.name = "Notes"
+  app.bundle true
+end
+```
+
+Nothing in the app needs editing. A Hanami app reads its database's place
+from `DATABASE_URL`, so werb sets that to a SQLite file in the user's data
+folder (`sqlite://<WERB_DATA>/production.sqlite`) and `HANAMI_ENV` to
+`production`. It starts with
+`bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:%{port}` and is set up
+with `bundle exec hanami db migrate --no-dump`, and the `cli` gem group
+(Hanami's generators) is left out with `development` and `test`.
+`app.server`, `app.setup` and `app.bundle without:` change any of these.
+The `.env` file stays out of the package, like every `.env`.
+
 Then, as always:
 
 ```bash
@@ -458,7 +478,7 @@ Packaged Notes 1.0.0 for macos-arm64, with the app, its Ruby and its gems inside
 
 Left out by default: `.git`, `.github`, `.bundle`, `log`, `tmp`, `test`,
 `spec`, `coverage`, `node_modules`, `storage`, `vendor/bundle`, the build and
-dist folders, SQLite files (`*.sqlite3`), `.env` files, `config/master.key`
+dist folders, SQLite files (`*.sqlite3`, `*.sqlite`), `.env` files, `config/master.key`
 and `config/credentials/*.key`. Add your own, written as in a `.gitignore`:
 
 ```ruby
@@ -505,7 +525,8 @@ The server gets a production environment:
 |---|---|
 | `WERB_DATA` | The user's data folder |
 | `PORT`, `WERB_PORT` | The port to listen on (also `%{port}` in `app.server`) |
-| `RAILS_ENV`, `RACK_ENV`, `APP_ENV` | `production` |
+| `RAILS_ENV`, `RACK_ENV`, `APP_ENV`, `HANAMI_ENV` | `production` |
+| `DATABASE_URL` | Hanami apps with SQLite only: `sqlite://<WERB_DATA>/production.sqlite` |
 | `SECRET_KEY_BASE` | Made on first start, kept in the data folder |
 | `RAILS_SERVE_STATIC_FILES`, `RAILS_LOG_TO_STDOUT` | `1` |
 | `BINDING` | `127.0.0.1` |

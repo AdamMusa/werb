@@ -290,6 +290,7 @@ class WerbTest < Minitest::Test
   def test_init_knows_rails_sinatra_and_rack
     { { "bin/rails" => "", "config/application.rb" => "module BlueWhale\nend\n" } => ["config/werb.rb", "Rails", nil],
       { "config.ru" => "run App", "Gemfile" => "gem \"sinatra\"" } => ["werb.rb", "Sinatra", "bundle exec rackup -o 127.0.0.1 -p %{port}"],
+      { "config.ru" => "run Hanami.app", "config/app.rb" => "class App < Hanami::App\nend\n", "Gemfile" => "gem \"hanami\", \"~> 2.2\"" } => ["config/werb.rb", "Hanami", "bundle exec rackup -o 127.0.0.1 -p %{port}"],
       { "config.ru" => "run App" } => ["werb.rb", "Rack", "bundle exec rackup -o 127.0.0.1 -p %{port}"],
       { "app.rb" => "", "Gemfile" => "gem 'sinatra'" } => ["werb.rb", "Sinatra", "bundle exec ruby app.rb -o 127.0.0.1 -p %{port}"],
       { "hello.rb" => "" } => ["werb.rb", "Ruby", nil] }.each do |files, (path, framework, server)|
@@ -434,6 +435,41 @@ class WerbTest < Minitest::Test
     end
   end
 
+  def test_a_hanami_app_is_bundled_with_one_line
+    Dir.mktmpdir do |dir|
+      FileUtils.mkdir_p("#{dir}/config")
+      File.write("#{dir}/werb.rb", "Werb.configure { |app| app.bundle true }\n")
+      File.write("#{dir}/config/app.rb", "require \"hanami\"\n\nmodule Bookshelf\n  class App < Hanami::App\n  end\nend\n")
+      File.write("#{dir}/config.ru", "require \"hanami/boot\"\nrun Hanami.app\n")
+      File.write("#{dir}/config/puma.rb", "port ENV.fetch(\"HANAMI_PORT\", 2300)\n")
+      File.write("#{dir}/Gemfile", "gem \"hanami\"\n")
+      File.write("#{dir}/Gemfile.lock", "GEM\n  specs:\n    hanami (2.2.1)\n    hanami-db (2.2.1)\n    puma (6.4.0)\n    rackup (2.1.0)\n    sqlite3 (2.1.0)\n")
+      config = Werb::Config.load(dir)
+      assert config.hanami?
+      assert_equal "bundle exec puma -C config/puma.rb -b tcp://127.0.0.1:%{port}", config.bundle_server
+      assert_equal "bundle exec hanami db migrate --no-dump", config.setup
+      assert_equal %w[development test cli], config.bundle_without, "Hanami's generators stay out of the package"
+      assert_equal({ "DATABASE_URL" => "sqlite://%{data}/production.sqlite" }, config.bundle_environment, "the database goes in the user's data folder")
+      assert config.validate!
+      refute config.bundle_ignores?("config/db/migrate/1_create_books.rb")
+      assert config.bundle_ignores?("db/bookshelf.sqlite"), "the developer's own database stays out"
+      assert config.bundle_ignores?(".env")
+
+      # another database, or none: nothing is assumed
+      File.write("#{dir}/Gemfile.lock", "GEM\n  specs:\n    hanami (2.2.1)\n    hanami-db (2.2.1)\n    pg (1.5.0)\n    puma (6.4.0)\n")
+      assert_empty Werb::Config.load(dir).bundle_environment
+      File.write("#{dir}/Gemfile.lock", "GEM\n  specs:\n    hanami (2.2.1)\n    puma (6.4.0)\n")
+      assert_nil Werb::Config.load(dir).setup
+      File.delete("#{dir}/config/puma.rb")
+      assert_equal "bundle exec puma -b tcp://127.0.0.1:%{port}", Werb::Config.load(dir).bundle_server
+      # what the developer sets wins
+      File.write("#{dir}/werb.rb", "Werb.configure { |app| app.bundle without: [\"development\"]; app.server = \"bundle exec rackup -o 127.0.0.1 -p %{port}\"; app.setup = \"bundle exec hanami db prepare\" }\n")
+      config = Werb::Config.load(dir)
+      assert_equal ["bundle exec rackup -o 127.0.0.1 -p %{port}", "bundle exec hanami db prepare", %w[development]], [config.bundle_server, config.setup, config.bundle_without]
+    end
+    in_bundled_app { |dir| assert_empty Werb::Config.load(dir).bundle_environment, "only a Hanami app is given a DATABASE_URL" }
+  end
+
   def test_mistakes_in_a_bundled_app_are_named
     in_bundled_app do |dir|
       set = ->(body) { File.write("#{dir}/werb.rb", "Werb.configure do |app|\n  app.name = \"Sea Otter\"\n#{body}\nend\n") && Werb::Config.load(dir) }
@@ -570,10 +606,11 @@ class WerbTest < Minitest::Test
       File.symlink(RbConfig.ruby, "#{root}/ruby/bin/ruby")
       FileUtils.cp("#{ROOT}/lib/werb/bundle/boot.rb", "#{root}/werb_boot.rb")
       File.write("#{root}/lib/werb_watch.rb", "") # the real one keeps Ruby to the app's own library, which this test has none of
-      File.write("#{root}/app/server.rb", "File.write(File.join(ENV['WERB_DATA'], 'served.txt'), [ARGV.join(' '), Dir.pwd, *ENV.to_h.slice('RAILS_ENV', 'RACK_ENV', 'APP_ENV', 'PORT', 'RAILS_SERVE_STATIC_FILES', 'SECRET_KEY_BASE', 'BUNDLE_GEMFILE', 'BUNDLE_PATH', 'BUNDLE_WITHOUT', 'BUNDLE_FROZEN', 'WERB_VERSION', 'WERB_ROOT', 'WERB_DATA', 'WERB_PORT', 'WERB_SHELL_PID', 'GEM_HOME', 'GEM_PATH', 'BUNDLER_SETUP', 'RUBYOPT').map { |k, v| \"\#{k}=\#{v}\" }].join(\"\\n\"))\n")
+      File.write("#{root}/app/server.rb", "File.write(File.join(ENV['WERB_DATA'], 'served.txt'), [ARGV.join(' '), Dir.pwd, *ENV.to_h.slice('RAILS_ENV', 'RACK_ENV', 'APP_ENV', 'PORT', 'RAILS_SERVE_STATIC_FILES', 'SECRET_KEY_BASE', 'BUNDLE_GEMFILE', 'BUNDLE_PATH', 'BUNDLE_WITHOUT', 'BUNDLE_FROZEN', 'WERB_VERSION', 'WERB_ROOT', 'WERB_DATA', 'WERB_PORT', 'WERB_SHELL_PID', 'GEM_HOME', 'GEM_PATH', 'BUNDLER_SETUP', 'RUBYOPT', 'HANAMI_ENV', 'DATABASE_URL', 'UPLOADS').map { |k, v| \"\#{k}=\#{v}\" }].join(\"\\n\"))\n")
       File.write("#{root}/app/bin/prepare", "#!/usr/bin/env ruby\nexit 1 if ENV['WERB_VERSION'] == '9.9.9'\nFile.write(File.join(ENV['WERB_DATA'], 'setups.txt'), \"\#{ENV['WERB_VERSION']} after \#{ENV['WERB_PREVIOUS_VERSION']}\\n\", mode: 'a')\n")
       start = lambda do |version|
-        File.write("#{root}/desktop.conf", Werb.conf("name" => "Sea Otter", "bundle" => "on", "version" => version, "server" => "ruby server.rb --port %{port}", "setup" => "bin/prepare", "bundle.without" => "development:test"))
+        File.write("#{root}/desktop.conf", Werb.conf("name" => "Sea Otter", "bundle" => "on", "version" => version, "server" => "ruby server.rb --port %{port}", "setup" => "bin/prepare", "bundle.without" => "development:test",
+                                                     "env.DATABASE_URL" => "sqlite://%{data}/production.sqlite", "env.UPLOADS" => "%{data}/uploads"))
         FileUtils.rm_f("#{data}/served.txt")
         # as the runtime starts it, from a terminal where a developer's Bundler is at work
         env = { "RUBYLIB" => "#{root}/lib", "RUBYOPT" => "--disable-gems -rwerb_watch", "WERB_ROOT" => "/somewhere/else",
@@ -586,7 +623,9 @@ class WerbTest < Minitest::Test
       assert_equal "--port 4321", served[0]
       assert_equal "#{root}/app", served[1], "the server runs in the app's folder"
       env = served.drop(2).to_h { _1.split("=", 2) }
-      assert_equal({ "RAILS_ENV" => "production", "RACK_ENV" => "production", "APP_ENV" => "production", "PORT" => "4321", "RAILS_SERVE_STATIC_FILES" => "1",
+      # the data folder has a space in its name: an address writes it %20, a path as it is
+      assert_equal({ "RAILS_ENV" => "production", "RACK_ENV" => "production", "APP_ENV" => "production", "HANAMI_ENV" => "production", "PORT" => "4321", "RAILS_SERVE_STATIC_FILES" => "1",
+                     "DATABASE_URL" => "sqlite://#{data.gsub(" ", "%20")}/production.sqlite", "UPLOADS" => "#{data}/uploads",
                      "BUNDLE_GEMFILE" => "#{root}/app/Gemfile", "BUNDLE_PATH" => "#{root}/app/vendor/bundle", "BUNDLE_WITHOUT" => "development:test",
                      "BUNDLE_FROZEN" => "true", "WERB_VERSION" => "1.0.0", "WERB_ROOT" => root, "WERB_DATA" => data, "WERB_PORT" => "4321",
                      "WERB_SHELL_PID" => Process.pid.to_s, "RUBYOPT" => "-rwerb_watch",

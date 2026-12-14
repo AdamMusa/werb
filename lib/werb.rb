@@ -201,12 +201,34 @@ module Werb
     # What is never copied into a bundled app, written as in a .gitignore:
     # "/log" is that folder at the top of the app, "node_modules" and "*.psd"
     # match at any depth.
-    BUNDLE_IGNORE = %w[.git .github .DS_Store node_modules *.sqlite3 *.sqlite3-* .env .env.*
+    BUNDLE_IGNORE = %w[.git .github .DS_Store node_modules *.sqlite3 *.sqlite3-* *.sqlite *.sqlite-* .env .env.*
                        /.bundle /log /tmp /test /spec /coverage /build /dist /storage /vendor/bundle
                        /config/master.key /config/credentials/*.key].freeze
 
     def bundle_ignore = BUNDLE_IGNORE + Array(bundle_options["ignore"]).map(&:to_s)
-    def bundle_without = Array(bundle_options["without"] || %w[development test]).map(&:to_s)
+    # Gem groups left out. A Hanami app keeps its generators in a group of their own (cli).
+    def bundle_without = Array(bundle_options["without"] || (hanami? ? %w[development test cli] : %w[development test])).map(&:to_s)
+
+    def rails? = File.file?(File.join(root, "bin/rails"))
+
+    def hanami?
+      app = File.join(root, "config/app.rb")
+      File.file?(app) && File.binread(app).include?("Hanami::App")
+    end
+
+    def locked_gems
+      lock = File.join(root, "Gemfile.lock")
+      File.file?(lock) ? File.binread(lock) : ""
+    end
+
+    # What a bundled app's server is told besides the usual, as NAME => value;
+    # %{data} stands for the user's data folder. A Hanami app reads its
+    # database's place from DATABASE_URL, so no file of the app needs editing.
+    def bundle_environment
+      return {} unless hanami? && locked_gems.match?(/^    hanami-db /) && locked_gems.match?(/^    sqlite3 /)
+
+      { "DATABASE_URL" => "sqlite://%{data}/production.sqlite" }
+    end
     def bundle_options = data["bundle"].is_a?(Hash) ? data["bundle"] : {}
 
     # Whether a path inside the app folder ("config/master.key") stays out of the bundle.
@@ -227,20 +249,26 @@ module Werb
     def bundle_server
       return server if server
 
-      lock = File.join(root, "Gemfile.lock")
-      gems = File.file?(lock) ? File.binread(lock) : ""
-      if File.file?(File.join(root, "bin/rails")) then "bin/rails server -b 127.0.0.1 -p %{port}"
+      gems = locked_gems
+      if rails? then "bin/rails server -b 127.0.0.1 -p %{port}"
+      elsif hanami? && gems.match?(/^    puma /)
+        "bundle exec puma #{"-C config/puma.rb " if File.file?(File.join(root, "config/puma.rb"))}-b tcp://127.0.0.1:%{port}"
       elsif File.file?(File.join(root, "config.ru"))
         gems.match?(/^    rackup /) || !gems.match?(/^    puma /) ? "bundle exec rackup -o 127.0.0.1 -p %{port}" : "bundle exec puma -b tcp://127.0.0.1:%{port}"
       end
     end
 
     # Run once after installing and again after each new version, before the
-    # server starts: app.setup, or for a Rails app with a database, db:prepare.
+    # server starts: app.setup, or for a Rails or Hanami app with a database,
+    # the command that brings it up to date.
     def setup
       return data["setup"] || nil if data.key?("setup")
 
-      "bin/rails db:prepare" if bundled? && File.file?(File.join(root, "bin/rails")) && File.file?(File.join(root, "config/database.yml"))
+      return unless bundled?
+      return "bin/rails db:prepare" if rails? && File.file?(File.join(root, "config/database.yml"))
+
+      # Without the dump: it is for the developer, and would be written into the app's own folder.
+      "bundle exec hanami db migrate --no-dump" if hanami? && locked_gems.match?(/^    hanami-db /)
     end
 
     # Where a bundled app keeps what it writes (its database, its log), as the
@@ -317,7 +345,7 @@ module Werb
       problem("app.server must say where the port goes, as %{port} (for example \"bundle exec rackup -o 127.0.0.1 -p %{port}\")") unless command.include?("%{port}")
       problem("app.server must listen on 127.0.0.1 only in a bundled app (for example \"bundle exec rackup -o 127.0.0.1 -p %{port}\")") unless command.match?(/127\.0\.0\.1|localhost/)
       problem("app.setup must be one line of text, such as \"bin/rails db:prepare\"") if data["setup"] && (!data["setup"].is_a?(String) || data["setup"].strip.empty? || data["setup"].match?(/[\r\n\0]/))
-      validate_rails_bundle! if File.file?(File.join(root, "bin/rails"))
+      validate_rails_bundle! if rails?
     end
 
     # Two settings of a Rails app that are right on a server and stop a

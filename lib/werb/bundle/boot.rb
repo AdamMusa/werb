@@ -52,7 +52,7 @@ gems = File.join(app, "vendor/bundle", RUBY_ENGINE, RbConfig::CONFIG["ruby_versi
 # Nothing of the Ruby setup of whoever starts the app may leak in.
 ENV.keys.each { |key| ENV.delete(key) if key.start_with?("BUNDLE_", "BUNDLER_", "GEM_") || key == "RUBYOPT" }
 ENV.update(
-  "RAILS_ENV" => "production", "RACK_ENV" => "production", "APP_ENV" => "production",
+  "RAILS_ENV" => "production", "RACK_ENV" => "production", "APP_ENV" => "production", "HANAMI_ENV" => "production",
   "RAILS_SERVE_STATIC_FILES" => "1", "RAILS_LOG_TO_STDOUT" => "1",
   "SECRET_KEY_BASE" => File.read(secret).strip,
   "PORT" => port, "BINDING" => "127.0.0.1", "PIDFILE" => pid_file,
@@ -69,6 +69,16 @@ ENV.update(
   "PATH" => [File.join(gems, "bin"), bin, ENV["PATH"]].compact.join(File::PATH_SEPARATOR),
   "WERB_ROOT" => root, "WERB_DATA" => data, "WERB_PORT" => port, "WERB_VERSION" => version
 )
+
+# What the app's kind needs besides (desktop.conf: env.NAME=value), with the
+# data folder filled in: as it is, or as an address has it (sqlite://…) where
+# a space is written %20.
+settings.each do |key, value|
+  next unless key.start_with?("env.")
+
+  folder = value.include?("://") ? data.gsub(/[^A-Za-z0-9\/._~:-]/) { |character| character.bytes.map { |byte| format("%%%02X", byte) }.join } : data
+  ENV[key.delete_prefix("env.")] = value.gsub("%{data}", folder)
+end
 
 # The command as the bundled Ruby runs it. There is no `bundle` or `ruby`
 # command on the user's computer, a script's first line may name a Ruby that
