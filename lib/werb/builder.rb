@@ -155,10 +155,12 @@ module Werb
       files = [executable, "desktop.conf", settings["icon"], settings.dig("splash", "html")].compact.uniq.map do |name|
         [File.join(home, name), name == executable ? 0o755 : 0o644, File.binread(File.join(folder, name))]
       end
-      # A bundled app: the web app and its Ruby, file by file.
-      %w[app ruby werb_boot.rb].each do |part|
-        Dir.glob(File.join(folder, part, "**", "*"), File::FNM_DOTMATCH).push(File.join(folder, part)).select { File.file?(_1) }.sort.each do |path|
-          files << [File.join(home, path.delete_prefix("#{folder}/")), File.stat(path).mode & 0o777, File.binread(path)]
+      # A bundled app: everything else in the folder (the web app, what runs it), file by file.
+      if @config.bundled?
+        listed = files.map { _1[0] }
+        Dir.glob(File.join(folder, "**", "*"), File::FNM_DOTMATCH).select { File.file?(_1) }.sort.each do |path|
+          inside = File.join(home, path.delete_prefix("#{folder}/"))
+          files << [inside, File.stat(path).mode & 0o777, File.binread(path)] unless listed.include?(inside) || path.end_with?(".desktop")
         end
       end
       icon = settings["icon"] && File.extname(settings["icon"])
@@ -277,7 +279,7 @@ module Werb
       if @config.bundled?
         # The app itself goes in; the window shows its own server, not an address.
         settings.delete("url")
-        settings.merge!(Bundle.new(@config, platform: @platform, cache: File.join(@output, ".gems"), skip: [@build, @dist], log: @log).install(resources))
+        settings.merge!(Bundle.new(@config, platform: @platform, cache: File.join(@output, ".cache"), skip: [@build, @dist], log: @log).install(resources))
       end
       own = @platform.start_with?("linux") && @config.icon_for("linux")
       if (icon = own || @config.icon_path)

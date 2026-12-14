@@ -109,7 +109,7 @@ trace = File.join(Dir.pwd, "bundled-check-shell.log")
 File.write(trace, "")
 earlier = text(log) # the log of the run before this one
 shell = Process.spawn(environment, [program, program], unsetenv_others: true, err: trace, out: File::NULL)
-server = port = nil
+server = keeper = port = nil
 begin
   line = wait_for(60) { text(log) != earlier && text(log)[/^werb: .* on port \d+.*$/] }
   check "the app started its own server", line, line || (File.exist?(log) ? text(log) : "no log at #{log}")
@@ -131,12 +131,14 @@ begin
   check "the page appeared in the window", shown, text(trace).lines.last(6).join.strip
 
   unless WINDOWS
-    # The server is the child of the app's program, and it is the Ruby inside the app.
-    server = `ps -axo pid=,ppid=`.lines.map { |entry| entry.split.map(&:to_i) }.find { |_, parent| parent == shell }&.first
+    # The app's program starts werb-serve, which starts the server: a program inside the app.
+    children = lambda { |parent| `ps -axo pid=,ppid=`.lines.map { |entry| entry.split.map(&:to_i) }.select { |_, of| of == parent }.map(&:first) }
+    keeper = children.call(shell).first
+    server = wait_for(10) { children.call(keeper.to_i).first }
     executable = if File.exist?("/proc/#{server.to_i}/exe") then File.readlink("/proc/#{server.to_i}/exe")
                  else `lsof -a -p #{server.to_i} -d txt -Fn 2>/dev/null`.lines.find { |entry| entry.start_with?("n") }.to_s[1..].to_s.strip
                  end
-    check "the server runs on the Ruby inside the app", executable == File.join(root, "ruby/bin/ruby"), executable
+    check "the server runs on the interpreter inside the app", executable.start_with?(File.join(root, "runtime/")), executable
     loaded = if File.exist?("/proc/#{server.to_i}/maps") then File.readlines("/proc/#{server.to_i}/maps").map { |entry| entry.split(" ", 6)[5].to_s.strip }
              else `lsof -a -p #{server.to_i} -d txt -Fn 2>/dev/null`.lines.select { |entry| entry.start_with?("n") }.map { |entry| entry[1..].strip }
              end
@@ -184,6 +186,7 @@ begin
     recorded = File.exist?(File.join(data, "setups.txt")) ? File.read(File.join(data, "setups.txt")).lines.map { |entry| entry.split.first } : []
     check "the setup command ran for #{options[:setups].join(", ")} and only then", recorded == options[:setups], recorded.join(",")
   end
+  check "the secret is the user's own (made once, readable by no one else)", WINDOWS || (File.exist?(File.join(data, "secret")) && File.stat(File.join(data, "secret")).mode & 0o077 == 0)
   check "the installed version is recorded in the data folder", File.exist?(File.join(data, "version")), File.join(data, "version")
 
   if options[:kill]
@@ -195,6 +198,7 @@ begin
   shell = nil
   check "nothing listens on the server's port any more", wait_for(20) { !listening?(port) }
   check "the server process is gone", wait_for(20) { !alive?(server) }, "pid #{server}" if server
+  check "the program that keeps the server is gone", wait_for(20) { !alive?(keeper) }, "pid #{keeper}" if keeper
   puts "Bundled app: OK"
 rescue RuntimeError => e
   warn e.message
@@ -205,4 +209,5 @@ ensure
   # Only what this check started is ever stopped.
   Process.kill("KILL", shell) rescue nil if shell
   Process.kill("KILL", server) rescue nil if server && $failed
+  Process.kill("KILL", keeper) rescue nil if keeper && $failed
 end

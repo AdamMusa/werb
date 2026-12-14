@@ -1,6 +1,7 @@
 require "json"
 require "rbconfig"
 require_relative "werb/version"
+require_relative "werb/plan"
 
 module Werb
   class Error < StandardError; end
@@ -52,6 +53,14 @@ module Werb
     File.file?(shipped) || !File.file?(local) ? shipped : local
   end
 
+  # The program that starts and stops a bundled app's server (shell/serve.rb), beside the runtime.
+  def self.keeper(platform = self.platform)
+    path = File.join(File.dirname(shell(platform)), platform.start_with?("windows") ? "werb-serve.exe" : "werb-serve")
+    return path if File.file?(path)
+
+    raise Error, "This version of the gem has no werb-serve for #{platform}, which a bundled app needs."
+  end
+
   def self.shell(platform = self.platform)
     path = shell_path(platform)
     return path if File.file?(path)
@@ -94,9 +103,11 @@ module Werb
       @window, @splash, @icons, @categories, @bundle = {}, {}, {}, nil, nil
     end
 
-    # app.bundle true                    ship the app itself: its files, its server, Ruby and gems
+    # app.bundle true                    ship the app itself: its files, its server, its interpreter and dependencies
     # app.bundle ignore: ["docs", "*.psd"]   the same, leaving these files out as well
     # app.bundle without: ["development", "test", "staging"]   gem groups left out
+    # app.bundle runtime: "/folder/of/an/interpreter", install: [...], env: {...}
+    #                                    a language werb does not know, in the words of runtimes.rb
     def bundle(enabled = true, **options)
       @bundle = enabled ? (@bundle || {}).merge(options.transform_keys(&:to_s)) : nil
     end
@@ -205,30 +216,16 @@ module Werb
                        /.bundle /log /tmp /test /spec /coverage /build /dist /storage /vendor/bundle
                        /config/master.key /config/credentials/*.key].freeze
 
-    def bundle_ignore = BUNDLE_IGNORE + Array(bundle_options["ignore"]).map(&:to_s)
-    # Gem groups left out. A Hanami app keeps its generators in a group of their own (cli).
-    def bundle_without = Array(bundle_options["without"] || (hanami? ? %w[development test cli] : %w[development test])).map(&:to_s)
+    def bundle_ignore = BUNDLE_IGNORE + (bundled? ? plan.list("ignore") : []) + Array(bundle_options["ignore"]).map(&:to_s)
 
-    def rails? = File.file?(File.join(root, "bin/rails"))
-
-    def hanami?
-      app = File.join(root, "config/app.rb")
-      File.file?(app) && File.binread(app).include?("Hanami::App")
+    # What bundling this app comes to (plan.rb): the description of its
+    # language, with this project's rules applied.
+    def plan(platform = Werb.platform)
+      Plan.new(root, bundle_options, server: server, platform: platform)
     end
 
-    def locked_gems
-      lock = File.join(root, "Gemfile.lock")
-      File.file?(lock) ? File.binread(lock) : ""
-    end
-
-    # What a bundled app's server is told besides the usual, as NAME => value;
-    # %{data} stands for the user's data folder. A Hanami app reads its
-    # database's place from DATABASE_URL, so no file of the app needs editing.
-    def bundle_environment
-      return {} unless hanami? && locked_gems.match?(/^    hanami-db /) && locked_gems.match?(/^    sqlite3 /)
-
-      { "DATABASE_URL" => "sqlite://%{data}/production.sqlite" }
-    end
+    # Dependency groups left out, where the language has them (Bundler's).
+    def bundle_without = plan.list("without").map(&:to_s)
     def bundle_options = data["bundle"].is_a?(Hash) ? data["bundle"] : {}
 
     # Whether a path inside the app folder ("config/master.key") stays out of the bundle.
@@ -246,29 +243,15 @@ module Werb
     end
 
     # How a bundled app starts its server: app.server, or what the app's kind suggests.
-    def bundle_server
-      return server if server
-
-      gems = locked_gems
-      if rails? then "bin/rails server -b 127.0.0.1 -p %{port}"
-      elsif hanami? && gems.match?(/^    puma /)
-        "bundle exec puma #{"-C config/puma.rb " if File.file?(File.join(root, "config/puma.rb"))}-b tcp://127.0.0.1:%{port}"
-      elsif File.file?(File.join(root, "config.ru"))
-        gems.match?(/^    rackup /) || !gems.match?(/^    puma /) ? "bundle exec rackup -o 127.0.0.1 -p %{port}" : "bundle exec puma -b tcp://127.0.0.1:%{port}"
-      end
-    end
+    def bundle_server = server || plan["server"]
 
     # Run once after installing and again after each new version, before the
-    # server starts: app.setup, or for a Rails or Hanami app with a database,
-    # the command that brings it up to date.
+    # server starts: app.setup, or the command that brings this kind of app's
+    # database up to date.
     def setup
       return data["setup"] || nil if data.key?("setup")
 
-      return unless bundled?
-      return "bin/rails db:prepare" if rails? && File.file?(File.join(root, "config/database.yml"))
-
-      # Without the dump: it is for the developer, and would be written into the app's own folder.
-      "bundle exec hanami db migrate --no-dump" if hanami? && locked_gems.match?(/^    hanami-db /)
+      plan["setup"] if bundled?
     end
 
     # Where a bundled app keeps what it writes (its database, its log), as the
@@ -330,36 +313,38 @@ module Werb
 
     def validate_bundle!
       options = data["bundle"]
-      unknown = options.keys - %w[ignore without]
-      problem("app.bundle does not know #{unknown.first.inspect} (it takes ignore: and without:)") unless unknown.empty?
-      %w[ignore without].each do |key|
+      unknown = options.keys - Plan::OPTIONS - Plan::WORDS
+      problem("app.bundle does not know #{unknown.first.inspect} (it takes ignore:, without:, and the words that describe a runtime: #{Plan::WORDS.first(8).join(", ")}, …)") unless unknown.empty?
+      (Plan::OPTIONS + Plan::LISTS).each do |key|
         value = options[key]
-        next if value.nil?
+        next if value.nil? || %w[checks notes rules].include?(key)
 
         problem("app.bundle #{key}: must be a list of names, such as #{key == "ignore" ? '["docs", "*.psd"]' : '["development", "test"]'}") unless value.is_a?(Array) && value.all? { (_1.is_a?(String) || _1.is_a?(Symbol)) && !_1.to_s.strip.empty? && !_1.to_s.match?(/[\r\n\0|]/) }
       end
-      problem("app.bundle needs a Gemfile and a Gemfile.lock beside it (run `bundle install` first)") unless %w[Gemfile Gemfile.lock].all? { File.file?(File.join(root, _1)) }
+      Plan::TABLES.each { |key| problem("app.bundle #{key}: must be a table, such as { \"NAME\" => \"value\" }") unless options[key].nil? || options[key].is_a?(Hash) }
+      if options.key?("runtime")
+        problem("app.bundle runtime: must be the folder of the interpreter on this computer") unless options["runtime"].is_a?(String) && !options["runtime"].strip.empty?
+      elsif !plan.known?
+        problem("app.bundle does not recognise what runs this app. Describe it: app.bundle runtime: \"/folder/of/the/interpreter\", install: [...], env: {...} (README: Bundled apps)")
+      end
       command = bundle_server
       problem("app.bundle needs app.server, the command that starts the app (for example \"bundle exec rackup -o 127.0.0.1 -p %{port}\")") if command.to_s.strip.empty?
       problem("app.server must be one line of text") if !command.is_a?(String) || command.match?(/[\r\n\0]/)
-      problem("app.server must say where the port goes, as %{port} (for example \"bundle exec rackup -o 127.0.0.1 -p %{port}\")") unless command.include?("%{port}")
-      problem("app.server must listen on 127.0.0.1 only in a bundled app (for example \"bundle exec rackup -o 127.0.0.1 -p %{port}\")") unless command.match?(/127\.0\.0\.1|localhost/)
-      problem("app.setup must be one line of text, such as \"bin/rails db:prepare\"") if data["setup"] && (!data["setup"].is_a?(String) || data["setup"].strip.empty? || data["setup"].match?(/[\r\n\0]/))
-      validate_rails_bundle! if rails?
-    end
-
-    # Two settings of a Rails app that are right on a server and stop a
-    # bundled app from working, named before anything is built.
-    def validate_rails_bundle!
-      production = File.join(root, "config/environments/production.rb")
-      if File.file?(production) && File.binread(production).match?(/^\s*config\.(assume_ssl|force_ssl)\s*=\s*true\b/)
-        raise Error, "config/environments/production.rb turns on force_ssl or assume_ssl, but a bundled app is served on the user's own computer, over http. " \
-                     "Write them as:\n  config.assume_ssl = ENV[\"WERB_DATA\"].nil?\n  config.force_ssl = ENV[\"WERB_DATA\"].nil?"
+      if server
+        # A command the developer wrote must say both; a default is known to.
+        problem("app.server must say where the port goes, as %{port} (for example \"bundle exec rackup -o 127.0.0.1 -p %{port}\")") unless command.include?("%{port}")
+        problem("app.server must listen on 127.0.0.1 only in a bundled app (for example \"bundle exec rackup -o 127.0.0.1 -p %{port}\")") unless command.match?(/127\.0\.0\.1|localhost/)
       end
-      database = File.join(root, "config/database.yml")
-      if File.file?(database) && File.binread(database).include?("sqlite3") && !File.binread(database).include?("WERB_DATA")
-        raise Error, "config/database.yml must keep the production database in the user's data folder, which a bundled app is given as WERB_DATA " \
-                     "(the app's own folder is read-only). Under production, write:\n  database: <%= File.join(ENV.fetch(\"WERB_DATA\", \"storage\"), \"production.sqlite3\") %>"
+      problem("app.setup must be one line of text, such as \"bin/rails db:prepare\"") if data["setup"] && (!data["setup"].is_a?(String) || data["setup"].strip.empty? || data["setup"].match?(/[\r\n\0]/))
+      # What this kind of app must (or must not) say in its own files.
+      plan.list("checks").each do |check|
+        file = check["file"].to_s.gsub(/%\{(\w+)\}/) { plan.located[$1].to_s }
+        text = plan.read(file)
+        failed = if check["exists"] then text.nil?
+                 elsif text.nil? || (check["if"] && !text.match?(Regexp.new(check["if"]))) then false
+                 else (check["must"] && !text.match?(Regexp.new(check["must"]))) || (check["must_not"] && text.match?(Regexp.new(check["must_not"])))
+                 end
+        raise Error, check["say"].to_s.gsub(/%\{(\w+)\}/) { plan.located[$1].to_s } if failed
       end
     end
 

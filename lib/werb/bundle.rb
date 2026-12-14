@@ -1,78 +1,71 @@
 require "fileutils"
 require "open3"
-require "rbconfig"
+require "shellwords"
+require_relative "plan"
 
 module Werb
   # Puts the web app itself inside the package (app.bundle): its files, its
-  # gems, and the Ruby that is running this command, made able to run from
-  # wherever the app is installed. Beside the runtime it lays out:
+  # dependencies, and the interpreter that runs it, made able to run from
+  # wherever the app is installed. It knows no language. What to carry and how
+  # is said by a plan (plan.rb), which comes from a description in
+  # runtimes.rb or from the developer's own in werb.rb. Beside the runtime it
+  # lays out:
   #
-  #   app/            the app's files, with its gems in app/vendor/bundle
-  #   ruby/bin/ruby   this computer's Ruby
-  #   ruby/lib/       Ruby's library, and the shared libraries Ruby and the gems load
-  #   werb_boot.rb    starts the server (lib/werb/bundle/boot.rb)
+  #   app/         the app's files, with its dependencies where its own tool puts them
+  #   runtime/     the interpreter, copied from this computer
+  #   libs/        shared libraries the programs in the package load, from outside the system
+  #   werb-serve   starts the server and stops it (shell/serve.rb)
   #
-  # Nothing is downloaded but the app's gems, and nothing is installed outside
-  # the build folder.
+  # Nothing is downloaded but what the app's own install step fetches, and
+  # nothing is installed outside the build folder.
   class Bundle
-    SOURCES = File.join(__dir__, "bundle")
-
     # Libraries every Linux system has: the C library's own family and the
     # loader. Everything else a program names is copied into the package.
     LINUX_SYSTEM = /\A(linux-vdso|linux-gate|ld-linux|ld-musl|libc|libm|libdl|libpthread|librt|libresolv|libutil|libnsl|libanl|libBrokenLocale)[.-]/
-
-    # Gems that look for a library on the computer only when they run. werb
-    # follows what a gem is linked to, and cannot see these.
-    OPENED_AT_RUN_TIME = { "ruby-vips" => "libvips", "mini_magick" => "ImageMagick", "rmagick" => "ImageMagick" }.freeze
-
-    # What the developer should know about this app's gems, one line each.
-    def self.notes(root)
-      lock = File.join(root, "Gemfile.lock")
-      gems = File.file?(lock) ? File.binread(lock) : ""
-      OPENED_AT_RUN_TIME.select { |gem, _| gems.match?(/^    #{Regexp.escape(gem)} /) }.map do |gem, library|
-        "#{gem} looks for #{library} on the user's computer when it runs; #{library} is not in the package."
-      end
-    end
+    MACH_O = ["\xCF\xFA\xED\xFE".b, "\xCE\xFA\xED\xFE".b, "\xCA\xFE\xBA\xBE".b, "\xBE\xBA\xFE\xCA".b].freeze
+    ELF = ["\x7FELF".b].freeze
+    # Where a script may name its interpreter and find it on any computer.
+    SYSTEM_PROGRAMS = %w[/usr/bin/ /bin/ /usr/sbin/ /sbin/].freeze
 
     def initialize(config, platform:, cache:, skip: [], log: nil)
       @config, @platform, @cache, @skip, @log = config, platform, cache, skip, log
+      @plan = config.plan(platform)
     end
 
-    # A bundled app carries this computer's Ruby and gems compiled here.
+    # A bundled app carries this computer's interpreter and what was compiled here.
     def self.check_host!(platform)
       return if platform == Werb.platform
 
-      raise Error, "A bundled app carries the Ruby and the compiled gems of the computer that builds it, so #{platform} is built on #{platform} " \
+      raise Error, "A bundled app carries the interpreter and the compiled dependencies of the computer that builds it, so #{platform} is built on #{platform} " \
                    "(this is #{Werb.platform}). Build it there, or in CI on each system."
     end
 
-    # Fills `folder` (where desktop.conf goes) and answers the settings the
-    # runtime needs to start the server.
+    # What the developer should know about this app after building, one line each.
+    def self.notes(config) = config.plan.list("notes").select { config.plan.holds?(_1["if"]) }.map { _1["say"] }
+
+    # Fills `folder` (where desktop.conf goes) and answers the settings
+    # werb-serve needs to start the server.
     def install(folder)
       Bundle.check_host!(@platform)
-      @folder = folder
-      @app, @ruby = File.join(folder, "app"), File.join(folder, "ruby")
+      @folder, @app, @runtime = folder, File.join(folder, "app"), File.join(folder, "runtime")
+      @written, @repointed = [], []
       step("Copying the app") { copy_app }
-      step("Installing its gems") { install_gems }
-      step("Preparing its assets") { precompile_assets } if rails_assets?
-      FileUtils.rm_rf(%w[tmp log .bundle].map { File.join(@app, _1) })
-      # A Rails server makes these folders when it starts; inside an installed app it cannot.
-      %w[tmp/pids tmp/cache tmp/sockets log].each do |name|
-        FileUtils.mkdir_p(File.join(@app, name))
-        File.write(File.join(@app, name, ".keep"), "")
+      step("Finding what runs it") { investigate }
+      unless @plan.list("install").empty?
+        step("Bringing in its dependencies") { install_dependencies }
       end
-      # Puma's restart plugin (in a new Rails app's config) makes this file when
-      # it is missing, which an installed app does not allow and a signed one
-      # does not survive.
-      File.write(File.join(@app, "tmp/restart.txt"), "")
-      step("Copying Ruby #{RUBY_VERSION}") { copy_ruby }
-      step("Making it run from anywhere") { relocate }
-      FileUtils.cp(File.join(SOURCES, "boot.rb"), File.join(folder, "werb_boot.rb"))
-      { "bundle" => "on", "identifier" => @config.identifier, "version" => @config.version,
-        "server" => @config.bundle_server, "setup" => @config.setup,
-        "bundle.without" => @config.bundle_without.join(":"),
-        "ruby.lib" => library_folders[0], "ruby.arch" => library_folders[1] }.compact
-        .merge(@config.bundle_environment.transform_keys { "env.#{_1}" })
+      @plan.list("prune").each { |pattern| Dir.glob(File.join(@app, fill(pattern)), File::FNM_DOTMATCH).each { FileUtils.rm_rf(_1) } }
+      step("Copying #{@plan.name || "the runtime"}#{" from #{@source}" if @source}") { copy_runtime }
+      keeper = Werb.keeper(@platform)
+      FileUtils.cp(keeper, File.join(folder, File.basename(keeper)))
+      File.chmod(0o755, File.join(folder, File.basename(keeper)))
+      step("Making it run from anywhere") do
+        point_scripts_at_the_package
+        relocate
+      end
+      settings = boot_settings
+      verify(settings)
+      settings
     end
 
     # The app's own files, without what the ignore list names.
@@ -101,117 +94,147 @@ module Werb
       end
     end
 
-    # The gems named by Gemfile.lock, installed for this system into the build
-    # folder and copied into the app. Nothing is installed on the computer itself.
-    def install_gems
-      FileUtils.mkdir_p(@cache)
-      bundler("install", "--jobs", "4", "BUNDLE_PATH" => @cache)
-      bundler("clean", "--force", "BUNDLE_PATH" => @cache)
-      vendor = File.join(@app, "vendor/bundle")
-      Bundle.copy_tree(@cache, vendor) do |relative, _|
-        # downloaded .gem files, generated documentation, and what compiling left behind
-        relative.match?(%r{\Aruby/[^/]+/(cache|doc)\z}) || relative.end_with?(".o", "/mkmf.log", "/gem_make.out") || relative.match?(%r{/ext/.*/tmp\z})
+    # A pattern as a description writes it, as an expression: * stays inside a
+    # name, ** crosses folders, and a folder that fits takes all it holds.
+    def self.pattern(glob)
+      body = Regexp.escape(glob.delete_suffix("/")).gsub("\\*\\*/", "(?:.*/)?").gsub("\\*\\*", ".*").gsub("\\*", "[^/]*").gsub("\\?", "[^/]")
+      Regexp.new("\\A#{body}(?:/.*)?\\z")
+    end
+
+    # The interpreter, its answers to the description's questions, and the
+    # developer's tools the install step names: everything %{name} can stand for.
+    def investigate
+      @values = { "stage" => @app, "runtime" => "%{root}/runtime", "without" => @plan.list("without").join(":") }.merge(@plan.located.compact)
+      @program = find_program
+      @values["program"] = @program if @program
+      @plan.table("tools").each do |name, command|
+        @values[name] = Plan.which(command) or raise Error, "#{command} was not found on this computer; this kind of app is installed with it."
       end
-      # A command installed by a gem names the developer's Ruby on its first
-      # line; "env ruby" is the one Bundler will run inside the bundled Ruby.
-      Dir[File.join(vendor, "ruby/*/bin/*"), File.join(vendor, "ruby/*/gems/*/{bin,exe}/*")].select { File.file?(_1) }.each do |script|
-        text = File.binread(script)
-        File.binwrite(script, text.sub(/\A#!.*ruby.*$/, "#!/usr/bin/env ruby")) if text.match?(/\A#!.*ruby/)
+      @plan.table("probe").each do |name, arguments|
+        raise Error, "No interpreter was found for this app (looked for #{@plan.list("program").join(", ")}). Name it: app.bundle program: [\"/path/to/it\"]." unless @program
+
+        output, status = Open3.capture2e(clean_environment, @program, *arguments, chdir: @config.root)
+        raise Error, "#{@program} #{arguments.join(" ")} failed:\n#{output.lines.last(10).join}" unless status.success?
+
+        @values[name] = output.strip.tr("\\", "/")
+      end
+      @source = @plan["runtime"] && File.realpath(fill(@plan["runtime"]))
+    rescue Errno::ENOENT
+      raise Error, "The runtime folder #{fill(@plan["runtime"])} does not exist on this computer."
+    end
+
+    # The interpreter this project uses: the one its start command led to,
+    # else the description's candidates: a path inside the project, the
+    # program running this command if it goes by that name, a name on PATH.
+    def find_program
+      candidates = [@plan.found, *@plan.list("program")].compact
+      candidates.each do |candidate|
+        path = if candidate.start_with?("/") then candidate
+               elsif candidate.include?("/") then File.join(@config.root, candidate)
+               elsif File.basename(RbConfig.ruby, ".exe") == candidate then RbConfig.ruby
+               else Plan.which(candidate)
+               end
+        return path if path && File.file?(path)
+      end
+      nil
+    end
+
+    # %{name} in a description's value, for the names known while building;
+    # the others are left for werb-serve to fill in when the app runs.
+    def fill(text) = text.to_s.gsub(/%\{(\w+)\}/) { @values.key?($1) ? @values[$1] : $& }
+
+    # The install step: the app's own tool, run on the copy of the app, never
+    # on the developer's folder. Folders it fills are kept between builds.
+    def install_dependencies
+      kept = @plan.list("cache").to_h { [File.join(@app, _1), File.join(@cache, _1.tr("/", "_"))] }
+      kept.each { |inside, saved| Bundle.copy_tree(saved, inside) if File.directory?(saved) }
+      environment = clean_environment.merge(@plan.table("install_env").transform_values { fill(_1) })
+      @plan.list("install").each do |command|
+        words = Shellwords.split(fill(command))
+        output, status = Open3.capture2e(environment, *words, chdir: @app)
+        raise Error, "#{command.gsub("%{program} ", "")} failed:\n#{output.lines.last(25).join}" unless status.success?
+      end
+      kept.each do |inside, saved|
+        FileUtils.rm_rf(saved)
+        Bundle.copy_tree(inside, saved) if File.directory?(inside)
       end
     end
 
-    # Runs Bundler on the copy of the app, never on the developer's folder.
-    def bundler(*arguments, **settings)
-      run([RbConfig.ruby, Gem.bin_path("bundler", "bundle"), *arguments],
-          { "BUNDLE_WITHOUT" => @config.bundle_without.join(":"), "BUNDLE_VERSION" => "system" }.merge(settings), "bundle #{arguments.first}")
+    # This command's own environment, without what the description says a
+    # developer's tools may have put there.
+    def clean_environment
+      patterns = @plan.list("install_unset")
+      ENV.keys.select { |name| patterns.any? { File.fnmatch?(_1, name) } }.to_h { [_1, nil] }
     end
 
-    def rails_assets?
-      File.file?(File.join(@app, "bin/rails")) && File.directory?(File.join(@app, "app/assets")) && File.binread(File.join(@app, "Gemfile.lock")).match?(/^    (propshaft|sprockets-rails|sprockets) /)
-    end
+    # The interpreter's folder into runtime/, with the description's other
+    # folders, second names and written files.
+    def copy_runtime
+      if @source
+        include = @plan.list("include").map { Bundle.pattern(fill(_1)) }
+        exclude = @plan.list("exclude").map { Bundle.pattern(fill(_1)) }
+        wanted = ->(relative) { include.empty? || include.any? { relative.match?(_1) } }
+        # A folder is entered when something in it may be wanted: it fits a pattern, or a pattern begins with it.
+        starts = @plan.list("include").map { fill(_1)[/\A[^*?]*/] }
+        within = ->(relative) { starts.any? { _1.start_with?("#{relative}/") || "#{relative}/".start_with?(_1) } }
+        Bundle.copy_tree(@source, @runtime) do |relative, path|
+          next true if exclude.any? { relative.match?(_1) }
 
-    # A Rails app serves compiled assets in production; they are compiled in
-    # the copy, with the gems just installed.
-    def precompile_assets
-      modules = File.join(@config.root, "node_modules")
-      File.symlink(modules, File.join(@app, "node_modules")) if File.directory?(modules)
-      run([RbConfig.ruby, "bin/rails", "assets:precompile"],
-          { "BUNDLE_PATH" => File.join(@app, "vendor/bundle"), "BUNDLE_WITHOUT" => @config.bundle_without.join(":"), "BUNDLE_VERSION" => "system",
-            "RAILS_ENV" => "production", "SECRET_KEY_BASE_DUMMY" => "1" }, "bin/rails assets:precompile")
-    ensure
-      FileUtils.rm_f(File.join(@app, "node_modules"))
-    end
-
-    def ruby_version = RbConfig::CONFIG["ruby_version"]
-    def windows? = @platform.start_with?("windows")
-
-    # Ruby's library as the runtime names it in RUBYLIB, inside ruby/.
-    def library_folders = ["lib/ruby/#{ruby_version}", "lib/ruby/#{ruby_version}/#{RbConfig::CONFIG["arch"]}"]
-
-    # The Ruby running this command: its program, its library, and the list of
-    # gems that are part of it. Laid out as Ruby lays itself out, so that it
-    # finds its own place from the library's (rbconfig.rb works that out).
-    def copy_ruby
-      config = RbConfig::CONFIG
-      raise Error, "This Ruby (#{RbConfig.ruby}) keeps its library where werb does not expect it, so it cannot be bundled. Use a Ruby from rbenv, asdf, mise, Homebrew or RubyInstaller." unless File.file?(File.join(config["rubylibdir"], "rubygems.rb")) && File.file?(File.join(config["archdir"], "rbconfig.rb"))
-
-      bin = File.join(@ruby, "bin")
-      FileUtils.mkdir_p(bin)
-      if windows?
-        # Ruby for Windows keeps the libraries it loads beside its programs.
-        Dir[File.join(config["bindir"], "*.{exe,dll}")].select { File.basename(_1).match?(/\Aruby|\.dll\z/i) }.each { FileUtils.cp(_1, bin) }
-        builtin = File.join(config["bindir"], "ruby_builtin_dlls")
-        Bundle.copy_tree(builtin, File.join(bin, "ruby_builtin_dlls")) if File.directory?(builtin)
-      else
-        FileUtils.cp(RbConfig.ruby, File.join(bin, "ruby"))
-        File.chmod(0o755, File.join(bin, "ruby"))
+          File.directory?(path) ? !(wanted.call(relative) || within.call(relative)) : !wanted.call(relative)
+        end
       end
-      # `bundle` as a file the bundled Ruby can run (werb_boot.rb runs it for "bundle exec …").
-      File.write(File.join(bin, "bundle"), "#!/usr/bin/env ruby\nrequire \"rubygems\"\nload Gem.bin_path(\"bundler\", \"bundle\")\n")
-
-      library = File.join(@ruby, library_folders[0])
-      Bundle.copy_tree(config["rubylibdir"], library) { |relative, _| relative.end_with?(".a", ".o") }
-      # RubyGems settings of the developer's own installation (Homebrew's, a
-      # distribution's) name its folders, which do not exist elsewhere. An
-      # empty file stands in, so that the bundled Ruby looks for no other.
-      # (Ruby for Windows needs its own: it is written to run from any folder.)
-      unless windows?
-        FileUtils.mkdir_p(File.join(library, "rubygems/defaults"))
-        File.write(File.join(library, "rubygems/defaults/operating_system.rb"), "# Left empty by werb: this Ruby lives inside an app.\n")
+      @plan.table("carry").each do |place, source|
+        source = fill(source)
+        Bundle.copy_tree(source, File.join(@folder, fill(place))) if File.directory?(source) && !Dir.empty?(source)
       end
-      architecture = File.join(@ruby, library_folders[1])
-      Bundle.copy_tree(config["archdir"], architecture) { |relative, _| relative.end_with?(".a", ".o") } unless File.file?(File.join(architecture, "rbconfig.rb"))
-      # Ruby for Windows keeps a part of itself in site_ruby.
-      site = config["sitedir"]
-      Bundle.copy_tree(site, File.join(@ruby, "lib/ruby/site_ruby")) if windows? && site && File.directory?(site)
-      # The gems that are part of Ruby (Bundler among them): their list, and
-      # the commands a few of them bring.
-      gems = File.join(@ruby, "lib/ruby/gems", ruby_version)
-      Bundle.copy_tree(Gem.default_specifications_dir, File.join(gems, "specifications/default")) if File.directory?(Gem.default_specifications_dir)
-      Dir[File.join(Gem.default_specifications_dir, "*.gemspec")].each do |specification|
-        own = File.join(File.expand_path("../..", Gem.default_specifications_dir), "gems", File.basename(specification, ".gemspec"))
-        Bundle.copy_tree(own, File.join(gems, "gems", File.basename(own))) if File.directory?(own)
+      @plan.table("copy").each do |copy, original|
+        copy, original = File.join(@folder, fill(copy)), File.join(@folder, fill(original))
+        FileUtils.cp(original, copy, preserve: true) if File.file?(original) && !File.exist?(copy)
       end
-      FileUtils.cp(File.join(SOURCES, "watch.rb"), File.join(library, "werb_watch.rb"))
+      @plan.table("write").each do |place, text|
+        path = File.join(@folder, fill(place))
+        FileUtils.mkdir_p(File.dirname(path))
+        File.binwrite(path, fill(text))
+        File.chmod(0o755, path) if text.start_with?("#!")
+        @written << path
+      end
+      # Folders with nothing in them are of no use, and some packages cannot carry them.
+      Dir.glob(File.join(@runtime, "**/"), File::FNM_DOTMATCH).sort.reverse_each { Dir.rmdir(_1) if Dir.empty?(_1) } if File.directory?(@runtime)
     end
+
+    # A script installed by the app's tool names its interpreter by where it
+    # was on this computer. `env` and the name alone find the one in the
+    # package, which is first on the server's PATH (werb-serve also starts a
+    # script by its interpreter's name).
+    def point_scripts_at_the_package
+      package_files.each do |path|
+        next unless File.binread(path, 2) == "#!"
+
+        text = File.binread(path)
+        line = text.lines.first.chomp
+        words = line[2..].strip.split
+        next if words.empty? || !words[0].start_with?("/") || SYSTEM_PROGRAMS.any? { words[0].start_with?(_1) }
+
+        File.binwrite(path, text.sub(line, "#!/usr/bin/env #{[File.basename(words[0]), *words.drop(1)].join(" ")}"))
+        @repointed << path
+      end
+    end
+
+    def package_files
+      Dir.glob(File.join(@folder, "**", "*"), File::FNM_DOTMATCH).select { File.file?(_1) && !File.symlink?(_1) }.sort
+    end
+
+    def binaries(magic) = package_files.select { File.size(_1) >= 4 && magic.include?(File.binread(_1, 4)) }
 
     # Every program and library in the package must find what it loads inside
     # the package or in the operating system itself, never in the developer's
     # folders.
     def relocate
+      @library_folders = []
       if @platform.start_with?("macos") then relocate_macos
       elsif @platform.start_with?("linux") then relocate_linux
       end
     end
-
-    def binaries(magic)
-      Dir.glob(File.join(@folder, "{app/vendor/bundle,ruby}", "**", "*"), File::FNM_DOTMATCH).select do |path|
-        File.file?(path) && !File.symlink?(path) && magic.include?(File.binread(path, 4))
-      end.sort
-    end
-
-    MACH_O = ["\xCF\xFA\xED\xFE".b, "\xCE\xFA\xED\xFE".b, "\xCA\xFE\xBA\xBE".b, "\xBE\xBA\xFE\xCA".b].freeze
-    ELF = ["\x7FELF".b].freeze
 
     # What a macOS program or library loads, as `otool -L` lists it (its own name left out).
     def self.macos_loads(path)
@@ -224,14 +247,20 @@ module Werb
 
     def self.macos_system?(library) = library.start_with?("/usr/lib/", "/System/")
 
-    # macOS: each library from outside the system is copied into ruby/lib and
-    # every reference to it rewritten to "beside the Ruby program"
-    # (@executable_path/../lib), with the tools macOS has: otool,
-    # install_name_tool, codesign.
+    # How one file of the package names another: from its own folder.
+    def self.beside(binary, target)
+      "@loader_path/" + Pathname.new(target).relative_path_from(Pathname.new(File.dirname(binary))).to_s
+    end
+
+    # macOS: each library a program names is found: in the package already
+    # (the interpreter's own, carried with it), or on this computer, from where
+    # it is copied into libs/. The name is rewritten to say where the library
+    # is from the program's own folder (@loader_path), so the package can be
+    # anywhere. Done with the tools macOS has: otool, install_name_tool, codesign.
     def relocate_macos
-      lib = File.join(@ruby, "lib")
-      FileUtils.mkdir_p(lib)
-      pending, seen = binaries(MACH_O), {}
+      require "pathname"
+      libs = File.join(@folder, "libs")
+      pending, seen, copied = binaries(MACH_O), {}, {}
       until pending.empty?
         binary = pending.shift
         next if seen[binary]
@@ -239,68 +268,104 @@ module Werb
         seen[binary] = true
         changes = []
         Bundle.macos_loads(binary).each do |library|
-          next if Bundle.macos_system?(library) || library.start_with?("@executable_path/../lib/")
+          next if Bundle.macos_system?(library)
 
-          source = macos_library(library, binary) or raise Error, "#{binary.delete_prefix("#{@folder}/")} loads #{library}, which was not found on this computer, so the app would not run elsewhere."
-          copy = File.join(lib, File.basename(library))
-          unless File.exist?(copy)
-            FileUtils.cp(source, copy)
-            File.chmod(0o755, copy)
-            pending << copy
+          target = in_package(library, binary)
+          unless target
+            source = on_this_computer(library, binary) or raise Error, "#{inside(binary)} loads #{library}, which was not found on this computer, so the app would not run elsewhere."
+            target = copied[File.realpath(source)] ||= begin
+              FileUtils.mkdir_p(libs)
+              copy = File.join(libs, File.basename(library))
+              copy = File.join(libs, "#{copied.size}-#{File.basename(library)}") if File.exist?(copy)
+              FileUtils.cp(source, copy)
+              File.chmod(0o755, copy)
+              pending << copy
+              copy
+            end
           end
-          changes += ["-change", library, "@executable_path/../lib/#{File.basename(copy)}"]
+          name = Bundle.beside(binary, target)
+          changes += ["-change", library, name] unless name == library
         end
-        changes += ["-id", "@executable_path/../lib/#{File.basename(binary)}"] if File.dirname(binary) == lib
+        # A library's own name is of no use here, and would keep a folder of this computer in the file.
+        changes += ["-id", File.basename(binary)] if Open3.capture2e("otool", "-D", binary).first.lines.size > 1
         run(["install_name_tool", *changes, binary]) unless changes.empty?
         # Changing a program invalidates its signature, and Apple Silicon runs nothing unsigned.
         run(["codesign", "--force", "--sign", "-", binary])
       end
-      loose = Bundle.outside_macos(binaries(MACH_O))
-      raise Error, "These files still load libraries from outside the app:\n#{loose.map { |file, names| "  #{file.delete_prefix("#{@folder}/")}: #{names.join(", ")}" }.join("\n")}" unless loose.empty?
+      # An app or framework carried inside (an interpreter may be one) is signed as a whole, innermost first.
+      Dir.glob(File.join(@folder, "**", "*.{app,framework}")).select { File.directory?(_1) }.sort_by { -_1.length }.each do |nested|
+        run(["codesign", "--force", "--sign", "-", nested])
+      end
     end
 
-    # The file a load command stands for: a path, or a name looked up beside
-    # the binary and in Ruby's own library folder.
-    def macos_library(library, binary)
-      candidates = if library.start_with?("@")
-                     name = library.sub(%r{\A@(rpath|loader_path|executable_path)/}, "")
-                     [File.join(File.dirname(binary), name), File.join(RbConfig::CONFIG["libdir"], name), File.join(@ruby, "lib", File.basename(name))]
-                   else
-                     [library]
-                   end
+    def inside(path) = path.delete_prefix("#{@folder}/")
+
+    # The file of the package a load name stands for, if it is carried
+    # already: named from the program's own folder, or by where it was in the
+    # interpreter's folder on this computer.
+    def in_package(library, binary)
+      candidates = []
+      if library.start_with?("@loader_path/")
+        candidates << File.expand_path(library.delete_prefix("@loader_path/"), File.dirname(binary))
+      elsif library.start_with?("@")
+        name = library.sub(%r{\A@\w+/}, "")
+        candidates << File.expand_path(name, File.dirname(binary))
+        candidates += Dir.glob(File.join(@folder, "**", File.basename(name))).sort_by(&:length)
+      elsif @source
+        real = File.exist?(library) ? File.realpath(library) : library
+        [library, real].each { |path| candidates << File.join(@runtime, path.delete_prefix("#{@source}/")) if path.start_with?("#{@source}/") }
+      end
       candidates.find { File.file?(_1) }
+    end
+
+    # The file on this computer a load name stands for.
+    def on_this_computer(library, binary)
+      return library if File.file?(library)
+      return unless library.start_with?("@") && @source
+
+      name = library.sub(%r{\A@\w+/}, "")
+      origin = File.join(@source, File.dirname(binary.delete_prefix("#{@runtime}/")))
+      [File.join(origin, name), File.join(@source, "lib", File.basename(name)), File.join(@source, File.basename(name))].find { File.file?(_1) }
     end
 
     # Mach-O files that load something from neither the system nor the package: { file => [libraries] }.
     def self.outside_macos(files)
-      files.to_h { |file| [file, macos_loads(file).reject { macos_system?(_1) || _1.start_with?("@executable_path/../lib/") }] }.reject { |_, names| names.empty? }
+      files.to_h do |file|
+        [file, macos_loads(file).reject { |library| macos_system?(library) || (library.start_with?("@loader_path/") && File.file?(File.expand_path(library.delete_prefix("@loader_path/"), File.dirname(file)))) }]
+      end.reject { |_, names| names.empty? }
     end
 
-    # Linux: the libraries Ruby and the gems load, other than the C library's
-    # own, are copied into ruby/lib; the runtime starts Ruby with
-    # LD_LIBRARY_PATH naming that folder. Found with ldd, which every system has.
+    # Linux: the libraries the programs load, other than the C library's own,
+    # are found with ldd, which every system has. One carried with the
+    # interpreter stays where it is; another is copied into libs/. werb-serve
+    # starts the server with LD_LIBRARY_PATH naming those folders.
     def relocate_linux
-      lib = File.join(@ruby, "lib")
-      FileUtils.mkdir_p(lib)
+      libs = File.join(@folder, "libs")
+      origin = [@source && File.join(@source, "lib"), @source].compact.join(":")
       binaries(ELF).each do |binary|
-        Bundle.linux_loads(binary, [lib, RbConfig::CONFIG["libdir"]].join(":")).each do |name, path|
-          next if name.match?(LINUX_SYSTEM) || File.exist?(File.join(lib, name))
-          raise Error, "#{binary.delete_prefix("#{@folder}/")} loads #{name}, which was not found on this computer, so the app would not run elsewhere." unless path && File.file?(path)
+        Bundle.linux_loads(binary, origin).each do |name, path|
+          next if name.match?(LINUX_SYSTEM) || File.exist?(File.join(libs, name))
 
-          FileUtils.cp(path, File.join(lib, name))
-          File.chmod(0o755, File.join(lib, name))
+          carried = path && @source && path.start_with?("#{@source}/") && File.join(@runtime, path.delete_prefix("#{@source}/"))
+          carried ||= Dir.glob(File.join(@runtime, "**", name)).first
+          if carried && File.file?(carried)
+            @library_folders |= [File.dirname(carried)]
+            next
+          end
+          raise Error, "#{inside(binary)} loads #{name}, which was not found on this computer, so the app would not run elsewhere." unless path && File.file?(path)
+
+          FileUtils.mkdir_p(libs)
+          FileUtils.cp(path, File.join(libs, name))
+          File.chmod(0o755, File.join(libs, name))
+          @library_folders |= [libs]
         end
       end
-      # Debugging symbols are most of a Ruby built from source (its library
-      # alone is 21 MB with them, 4 MB without). Where the system has `strip`,
-      # they are left behind; what the programs need to find each other stays.
-      if ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).any? { File.executable?(File.join(_1, "strip")) }
+      # Debugging symbols are most of an interpreter built from source. Where
+      # the system has `strip`, they are left behind; what the programs need to
+      # find each other stays.
+      if Plan.which("strip")
         binaries(ELF).each { system("strip", "--strip-unneeded", _1, out: File::NULL, err: File::NULL) }
       end
-      loose = binaries(ELF).to_h do |binary|
-        [binary, Bundle.linux_loads(binary, lib).reject { |name, path| name.match?(LINUX_SYSTEM) || path.to_s.start_with?("#{@folder}/") }.keys]
-      end.reject { |_, names| names.empty? }
-      raise Error, "These files still load libraries from outside the app:\n#{loose.map { |file, names| "  #{file.delete_prefix("#{@folder}/")}: #{names.join(", ")}" }.join("\n")}" unless loose.empty?
     end
 
     # What a Linux program or library loads, with everything those load in
@@ -314,6 +379,48 @@ module Werb
       end.reject { |name, _| name.empty? || name == "statically" || name == "not" }
     end
 
+    # What werb-serve reads from desktop.conf (shell/serve.rb lists the keys).
+    def boot_settings
+      separator = @platform.start_with?("windows") ? ";" : ":"
+      environment = @plan.table("env").transform_values { |value| value.is_a?(Array) ? value.map { fill(_1) }.join(separator) : fill(value) }
+      unless @library_folders.empty?
+        environment["LD_LIBRARY_PATH"] = @library_folders.map { "%{root}/#{inside(_1)}" }.join(":")
+      end
+      commands = [@config.bundle_server, @config.setup].map do |command|
+        next unless command
+
+        command = fill(command)
+        @plan.table("aliases").each { |beginning, replacement| break command = replacement + command.delete_prefix(beginning) if command.start_with?(beginning) }
+        command
+      end
+      { "bundle" => "on", "identifier" => @config.identifier, "version" => @config.version, "server" => commands[0], "setup" => commands[1],
+        "path" => join(@plan.list("path")), "folders" => join(@plan.list("folders")), "unset" => join(@plan.list("unset")) }.compact
+        .merge(environment.transform_keys { "env.#{_1}" })
+    end
+
+    def join(list) = (list.map { fill(_1) }.join("|") unless list.empty?)
+
+    # Afterwards: nothing in the package may load a library from outside it
+    # and the system, and nothing werb wrote may name a folder of this computer.
+    def verify(settings)
+      loose = if @platform.start_with?("macos") then Bundle.outside_macos(binaries(MACH_O))
+              elsif @platform.start_with?("linux")
+                path = @library_folders.join(":")
+                binaries(ELF).to_h { |binary| [binary, Bundle.linux_loads(binary, path).reject { |name, found| name.match?(LINUX_SYSTEM) || found.to_s.start_with?("#{@folder}/") }.keys] }.reject { |_, names| names.empty? }
+              else {}
+              end
+      raise Error, "These files still load libraries from outside the app:\n#{loose.map { |file, names| "  #{inside(file)}: #{names.join(", ")}" }.join("\n")}" unless loose.empty?
+
+      here = [@config.root, @source, File.dirname(@folder), Dir.home].compact.map { File.expand_path(_1) }.uniq
+      texts = { "desktop.conf" => Werb.conf(settings) }
+      @written.each { texts[inside(_1)] = File.binread(_1) }
+      @repointed.each { texts[inside(_1)] = File.open(_1, "rb", &:gets).to_s }
+      texts.each do |name, text|
+        found = here.find { text.include?(_1) }
+        raise Error, "#{name} in the package names a folder of this computer (#{found}), so the app would not run elsewhere. Write it with %{app}, %{root} or %{data}." if found
+      end
+    end
+
     private
 
     def step(title)
@@ -321,13 +428,9 @@ module Werb
       yield
     end
 
-    # Runs a command on the copy of the app, outside any Bundler this command itself runs under.
-    def run(command, env = {}, label = command.first)
-      clean = ENV.keys.select { _1.start_with?("BUNDLE_", "BUNDLER_") || _1 == "RUBYOPT" }.to_h { [_1, nil] }
-      clean["BUNDLE_GEMFILE"] = File.join(@app, "Gemfile")
-      clean["BUNDLE_APP_CONFIG"] = File.join(@cache, ".config")
-      output, status = Open3.capture2e(clean.merge(env), *command, chdir: @app)
-      raise Error, "#{label} failed:\n#{output.lines.last(25).join}" unless status.success?
+    def run(command)
+      output, status = Open3.capture2e(*command)
+      raise Error, "#{command.first} failed:\n#{output.lines.last(25).join}" unless status.success?
 
       output
     end

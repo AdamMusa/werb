@@ -7,8 +7,8 @@
 #   shell                            packaged: read desktop.conf beside the program
 #
 # A packaged app is hosted (desktop.conf names an address) or bundled
-# (`bundle=on`: the web app, its Ruby and its gems sit beside the program,
-# and the shell starts that server on this computer).
+# (`bundle=on`: the web app and what runs it sit beside the program, and the
+# shell has werb-serve start that server on this computer).
 #
 # Settings arrive as `key=value` lines (desktop.conf), written by the gem from
 # the developer's config/werb.rb:
@@ -145,22 +145,15 @@ server = 0
 if target.nil? && File.exist?(bundled)
   identity = Identity.new(resources, bundled, "Rails")
   if (identity.settings["bundle"] || "") == "on"
-    # Bundled app: start the Ruby that travels with the app on the server that
-    # travels with it, on a free local port. werb_boot.rb does the rest: it
-    # makes the data folder and writes the log there.
+    # Bundled app: the web app and what runs it sit beside this program.
+    # werb-serve (serve.rb) starts that server on a free local port, keeps
+    # its log in the user's data folder, and stops it when this program ends.
     data = data_folder(identity.settings["identifier"] || "")
     port = Desktop.free_port
     log = "#{data}/server.log"
-    windows = RUBY_PLATFORM.include?("mingw")
-    ruby = "#{resources}/ruby"
-    program = windows ? "#{ruby}/bin/rubyw.exe" : "#{ruby}/bin/ruby"
-    # RubyGems is left out at first, so that nothing a developer's terminal may
-    # have set (a Gemfile, a gem folder) is looked at; werb_boot.rb sets its own.
-    environment = { "RUBYLIB" => "#{ruby}/#{identity.settings["ruby.lib"] || ""}#{windows ? ";" : ":"}#{ruby}/#{identity.settings["ruby.arch"] || ""}",
-                    "LD_LIBRARY_PATH" => "#{ruby}/lib", "RUBYOPT" => "--disable-gems -rwerb_watch" }
-    if File.exist?(program)
-      server = Process.spawn(environment, program, "#{resources}/werb_boot.rb", data, port.to_s, Process.pid.to_s,
-                             chdir: "#{resources}/app", out: File::NULL, err: File::NULL)
+    keeper = RUBY_PLATFORM.include?("mingw") ? "#{resources}/werb-serve.exe" : "#{resources}/werb-serve"
+    if File.exist?(keeper)
+      server = Process.spawn(keeper, resources, data, port.to_s, Process.pid.to_s, out: File::NULL, err: File::NULL)
     end
     $server_log_tail = true
     address = "http://127.0.0.1:#{port}/"
