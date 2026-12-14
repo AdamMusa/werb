@@ -51,12 +51,15 @@ namespace :shell do
     runtime = ENV["SPINEL_MINGW_RUNTIME"] || "vendor/spinel-mingw-lto/lib"
     out = "build/windows-x86_64"
     FileUtils.mkdir_p(out)
-    sh spinel, "shell/shell.rb", "-O", "z", "--gc=none", "--cc=x86_64-w64-mingw32-gcc", "-c", "--force", "-o", "#{out}/shell_gen.c"
+    sh spinel, "shell/shell.rb", "-O", "z", "--gc=none", "--no-bigint", "--cc=x86_64-w64-mingw32-gcc", "-c", "--force", "-o", "#{out}/shell_gen.c"
+    # Without big numbers: Spinel's few-byte stand-in is linked ahead of its runtime.
+    abort "Point SPINEL at the spinel command of a Spinel checkout (for lib/nobigint)." unless SPINEL_HOME
+    sh "x86_64-w64-mingw32-gcc", "-c", "-Os", "-o", "#{out}/sp_bigint_none.o", "#{SPINEL_HOME}/lib/nobigint/sp_bigint_none.c"
     sh "x86_64-w64-mingw32-gcc", *%w[-Os -flto -Wno-lto-type-mismatch -ffunction-sections -fno-jump-tables -ffp-contract=off],
        "-I#{runtime}", "-I#{runtime}/regexp", "-I#{runtime}/win32",
        *%w[-D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -mcmodel=small
            -D_UCRT -D__MSVCRT_VERSION__=0xE00 -DSP_INT_OVERFLOW_MODE_RAISE],
-       "#{out}/shell_gen.c", "#{runtime}/libspinel_rt_nogc.a", "-static", "-L#{runtime}/win32",
+       "#{out}/shell_gen.c", "#{out}/sp_bigint_none.o", "#{runtime}/libspinel_rt_nogc.a", "-static", "-L#{runtime}/win32",
        *%w[-lm -lole32 -loleaut32 -lcrypt32 -luser32 -lws2_32 -lbcrypt -lwinpthread -lucrt
            -Wl,--stack,8388608 -Wl,--gc-sections -mwindows -s],
        "-o", "#{out}/werb.exe"
