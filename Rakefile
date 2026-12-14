@@ -150,7 +150,7 @@ end
 # then to a program for the phone by that system's own compiler: Xcode's for
 # iOS, the Android NDK's for Android. Spinel's runtime library is built for
 # the phone the same way, from Spinel's own sources, into build/.
-SPINEL_HOME = File.dirname(File.realpath(SPINEL)).then { File.directory?("#{_1}/lib") ? _1 : File.dirname(_1) } rescue nil
+SPINEL_HOME = File.dirname(File.realpath([SPINEL, "#{SPINEL}.exe"].find { File.exist?(_1) } || SPINEL)).then { File.directory?("#{_1}/lib") ? _1 : File.dirname(_1) } rescue nil
 # Compiled for size, as one whole (-flto): the phone's compiler then drops and
 # folds what the shell never uses, across Spinel's runtime and the shell alike.
 SMALL = %w[-Oz -flto -fno-unwind-tables -fno-asynchronous-unwind-tables -fmerge-all-constants].freeze
