@@ -18,11 +18,30 @@ desc "Build the shell for this system into build/"
 task :shell do
   FileUtils.mkdir_p("build")
   output = WINDOWS ? "build/werb.exe" : "build/werb"
-  # SPINEL_CC names the C compiler Spinel drives, where the default one is too old for -Oz.
-  compiler = ENV["SPINEL_CC"] ? ["--cc=#{ENV["SPINEL_CC"]}"] : []
-  sh SPINEL, "shell/shell.rb", "-O", "z", "--gc=none", *compiler, "-o", output
-  sh "strip", output
+  desktop_shell(output)
+  sh "strip", *(RUBY_PLATFORM.include?("darwin") ? ["-x"] : []), output
   puts "#{output}: #{File.size(output)} bytes"
+end
+
+# shell/shell.rb → C (by Spinel) → the program for this computer, compiled
+# together with Spinel's runtime as one whole so that what the shell never
+# uses is left out (see SMALL below). Spinel itself says what the program
+# must be linked with (--print-build), so no system is named here.
+# SPINEL_CC names the C compiler, where the default one is too old for -Oz.
+def desktop_shell(output)
+  compiler = (ENV["SPINEL_CC"] || "cc").split
+  spinel = [SPINEL, "shell/shell.rb", "-O", "z", "--gc=none", "--no-bigint", "--cc=#{compiler.join(" ")}"]
+  parts = IO.popen([*spinel, "--print-build"], &:read).lines.map { _1.chomp.split(" ", 2) }.group_by(&:first).transform_values { |rows| rows.map(&:last) }
+  abort "Spinel did not say how to build the shell." unless $?.success? && parts["cflag"]
+  # Spinel pads functions and loops for speed; a program this small is better off without.
+  flags = parts["cflag"].reject { _1.start_with?("-falign-") }
+  generated = "build/desktop/shell_gen.c"
+  objects = spinel_runtime("desktop", compiler, objects: true, flags: (parts["define"] || []) - ["-DSP_INT_OVERFLOW_MODE_RAISE"] + (parts["include"] || []).map { "-I#{_1}" })
+  sh(*spinel, "-c", "--force", "-o", generated)
+  gcc = !IO.popen([*compiler, "--version"], &:read).include?("clang")
+  sections = RUBY_PLATFORM.include?("darwin") ? [] : %w[-Wl,--gc-sections]
+  sh(*compiler, *SMALL, *%w[-Wno-all -ffunction-sections -fdata-sections], *(gcc ? %w[-Wno-lto-type-mismatch] : []), *(parts["define"] || []),
+     *(parts["include"] || []).map { "-I#{_1}" }, generated, *objects, *flags, *(parts["lib"] || []), *sections, "-o", output)
 end
 
 namespace :shell do
@@ -144,19 +163,25 @@ RUNTIME_MEMBERS = %w[sp_crypto sp_pack sp_time sp_core sp_net sp_system sp_gc sp
 RUNTIME_REGEXP = %w[re_compile re_exec re_utf8 unicase re_spinel].freeze
 
 # Spinel's runtime for another system: build/<name>/libspinel_rt_nogc.a.
-def spinel_runtime(name, compiler, archiver: "ar", flags: [])
+def spinel_runtime(name, compiler, archiver: "ar", flags: [], objects: false)
   abort "Point SPINEL at the spinel command of a Spinel checkout." unless SPINEL_HOME
   lib, out = "#{SPINEL_HOME}/lib", "build/#{name}/runtime"
   archive = "build/#{name}/libspinel_rt_nogc.a"
-  return archive if File.exist?(archive)
+  return archive if File.exist?(archive) && !objects
 
   FileUtils.mkdir_p(out)
   common = %w[-c -Wno-all] + SMALL + %w[ -ffunction-sections -fdata-sections -ffp-contract=off -DSP_GC_NONE] + flags + ["-I#{lib}", "-I#{lib}/regexp", "-I#{lib}/regexp/shim"]
   sources = ["#{lib}/nobigint/sp_bigint_none.c"] + RUNTIME_REGEXP.map { "#{lib}/regexp/#{_1}.c" } + RUNTIME_MEMBERS.map { "#{lib}/#{_1}.c" }
+  # On Windows the runtime also carries Spinel's stand-ins for what Unix has built in.
+  sources += Dir["#{lib}/win32/sp_win32*.c"].reject { _1.end_with?("_driver.c") }.sort if WINDOWS && name == "desktop"
   sources.each_slice(8) do |group|
     group.map { |source| Thread.new { sh(*compiler, *common, source, "-o", "#{out}/#{File.basename(source, ".c")}.o", verbose: false) } }.each(&:join)
   end
-  sh(archiver, "rcs", archive, *sources.map { "#{out}/#{File.basename(_1, ".c")}.o" }, verbose: false)
+  built = sources.map { "#{out}/#{File.basename(_1, ".c")}.o" }
+  # (Given to the linker one by one where asked: a plain `ar` cannot index objects compiled as one whole by gcc.)
+  return built if objects
+
+  sh(archiver, "rcs", archive, *built, verbose: false)
   archive
 end
 

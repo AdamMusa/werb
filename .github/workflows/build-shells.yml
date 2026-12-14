@@ -82,7 +82,9 @@ jobs:
       - name: Build shell
         run: |
           mkdir -p build
-          vendor/spinel/bin/spinel shell/shell.rb -O z --gc=none -o build/werb.exe
+          # Compiled as one whole with Spinel's runtime, so unused code is left out.
+          SPINEL=vendor/spinel/bin/spinel SPINEL_CC=gcc ruby -S rake shell
+          ls -l build/werb.exe
           cp shells/windows-x86_64/WebView2Loader.dll build/
       - name: Show a page
         run: |
