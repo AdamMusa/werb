@@ -820,17 +820,17 @@ class WerbTest < Minitest::Test
 
   # What the phone runtimes are told, and that each system's runtime knows both settings.
   def test_phone_runtimes_know_pull_to_refresh_and_loading
-    shared = File.read(File.join(ROOT, "shell/mobile.rb"))
+    shared = File.read(File.join(ROOT, "shell/mobile.rb"), encoding: "UTF-8")
     assert_includes shared, %(Desktop.pull_to_refresh(identity.setting("mobile.pull_to_refresh", "") == "true"))
     assert_includes shared, %(Desktop.loading(identity.setting("mobile.loading", "") != "off"))
     assert_operator shared.index("Desktop.loading("), :<, shared.index("Desktop.open("), "the settings are known before the screen is made"
     %w[mobile_ios.rb mobile_android.rb].each do |name|
-      runtime = File.read(File.join(ROOT, "shell", name))
+      runtime = File.read(File.join(ROOT, "shell", name), encoding: "UTF-8")
       ["def self.pull_to_refresh(wanted)", "def self.loading(wanted)", "def page_started(", "def loading_over"].each { assert_includes runtime, _1, name }
       # The spinner is put away wherever a load can end: finished, failed, become a download.
       assert_operator runtime.scan(/^\s+loading_over\b/).size, :>=, 3, name
     end
-    android = File.read(File.join(ROOT, "shell/mobile_android.rb"))
+    android = File.read(File.join(ROOT, "shell/mobile_android.rb"), encoding: "UTF-8")
     # The gesture is JavaScript the runtime runs in each page: one piece of text, self-contained,
     # that only listens (passive) and asks for the reload through an address the runtime answers.
     script = eval(android[/^PULL_SCRIPT = (.*?)\n\n/m, 1]) # the lines of the Ruby string, joined
