@@ -153,6 +153,176 @@ class WerbTest < Minitest::Test
     end
   end
 
+  def windows_setup_sandbox
+    path = "#{ROOT}/shell/setup_windows.rb"
+    source = File.read(path, encoding: "UTF-8")
+    libs, funcs = [], {}
+    win = Object.new
+    setup_ffi = Module.new do
+      define_singleton_method(:ffi_lib) { |name| libs << name }
+      define_singleton_method(:ffi_func) { |name, args, _| funcs[name] = args.size }
+      define_singleton_method(:ffi_read_u32) { |name, _| funcs[name] = 1 }
+      define_singleton_method(:ffi_write_u32) { |name, _| funcs[name] = 2 }
+      define_singleton_method(:ffi_const) { |name, value| const_set(name, value) }
+    end
+    sandbox = Module.new do
+      const_set(:Win, win)
+      const_set(:WinSetup, setup_ffi)
+      def wide(text) = text
+      def ruby_string(value) = value.to_s
+      module_eval(source, path, 1)
+      extend self
+      const_get(:Setup).extend(self)
+    end
+    [sandbox, win, setup_ffi, libs, funcs]
+  end
+
+  def test_windows_setup_copy_out_checks_write_and_close_and_cleans_up
+    sandbox, win, setup_ffi, = windows_setup_sandbox
+    closed, freed = [], []
+    win.define_singleton_method(:malloc) { |size| "buf:#{size}" }
+    win.define_singleton_method(:free) { |ptr| freed << ptr }
+    win.define_singleton_method(:_wfopen) { |_, _| :out }
+    win.define_singleton_method(:fseek) { |_, _, _| 0 }
+    win.define_singleton_method(:fread) { |_, _, want, _| want }
+
+    close_result = 0
+    win.define_singleton_method(:fclose) { |handle| closed << handle; close_result }
+    setup_ffi.define_singleton_method(:fwrite) { |_, _, count, _| count - 1 }
+    refute sandbox.copy_out(:src, 0, 10, "out")
+    assert_equal [:out], closed
+    assert_equal ["buf:65536"], freed
+
+    setup_ffi.define_singleton_method(:fwrite) { |_, _, count, _| count }
+    close_result = -1
+    refute sandbox.copy_out(:src, 0, 10, "out")
+
+    close_result = 0
+    assert sandbox.copy_out(:src, 0, 10, "out")
+  end
+
+  def test_windows_setup_unpack_folder_checks_removal_tar_exit_and_cleans_up
+    sandbox, win, setup_ffi, _, funcs = windows_setup_sandbox
+    assert_equal 2, funcs[:GetExitCodeProcess]
+    assert_equal 1, funcs[:CloseHandle]
+    assert_equal 1, funcs[:exit_code]
+
+    Dir.mktmpdir do |dir|
+      home = File.join(dir, "home")
+      Dir.mkdir(home)
+      Dir.mkdir("#{home}\\app")
+      deleted, closed, freed, last_cmd = [], [], [], nil
+      process, wait_result, got_exit, exit_code = :proc, 0, true, 1
+      win.define_singleton_method(:malloc) { |size| "buf:#{size}" }
+      win.define_singleton_method(:free) { |ptr| freed << ptr }
+      sandbox.define_method(:start_program) { |cmd, _| last_cmd = cmd; process }
+      setup_ffi.define_singleton_method(:WaitForSingleObject) { |h, _| raise "nil handle" if h.nil?; wait_result }
+      setup_ffi.define_singleton_method(:GetExitCodeProcess) { |_, _| got_exit }
+      setup_ffi.define_singleton_method(:exit_code) { |_| exit_code }
+      setup_ffi.define_singleton_method(:CloseHandle) { |h| closed << h; true }
+      setup_ffi.define_singleton_method(:DeleteFileW) { |p| deleted << p; true }
+
+      refute sandbox.unpack_folder(home, "app.zip")
+      assert_includes last_cmd, "rmdir /s /q \"#{home}\\app\") & (if exist \"#{home}\\app\" exit 1) & "
+      refute_includes last_cmd, "del /q"
+      assert_equal [:proc], closed
+      assert_equal ["buf:4"], freed
+      assert_equal ["#{home}\\app.zip"], deleted
+
+      process = nil
+      refute sandbox.unpack_folder(home, "app.zip")
+      assert_equal [:proc], closed
+      assert_equal 2, deleted.size
+
+      process, wait_result, exit_code = :proc, 1, 0
+      refute sandbox.unpack_folder(home, "app.zip")
+
+      wait_result, got_exit = 0, false
+      refute sandbox.unpack_folder(home, "app.zip")
+
+      got_exit = true
+      assert sandbox.unpack_folder(home, "app.zip")
+
+      Dir.rmdir("#{home}\\app")
+      refute sandbox.unpack_folder(home, "app.zip")
+    end
+  end
+
+  def test_windows_setup_shortcuts_follow_redirected_desktop_folder
+    sandbox, win, setup_ffi, libs, funcs = windows_setup_sandbox
+    assert_includes libs, "shell32"
+    assert_equal 5, funcs[:SHGetFolderPathW]
+
+    freed = []
+    win.define_singleton_method(:malloc) { |size| "buf:#{size}" }
+    win.define_singleton_method(:free) { |ptr| freed << ptr }
+
+    old_appdata, old_profile = ENV["APPDATA"], ENV["USERPROFILE"]
+    begin
+      ENV["APPDATA"], ENV["USERPROFILE"] = 'C:\Users\Ada\AppData\Roaming', 'C:\Users\Ada'
+      args = nil
+      setup_ffi.define_singleton_method(:SHGetFolderPathW) do |owner, csidl, token, flags, buf|
+        args = [owner, csidl, token, flags, buf.dup]
+        buf.replace('C:\Users\Ada\OneDrive\Desktop')
+        0
+      end
+      assert_equal ['C:\Users\Ada\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Demo.lnk',
+                    'C:\Users\Ada\OneDrive\Desktop\Demo.lnk'], sandbox.shortcuts_for("Demo")
+      assert_equal [nil, 0x10, nil, 0, "buf:520"], args
+      assert_equal ['C:\Users\Ada\OneDrive\Desktop'], freed
+
+      setup_ffi.define_singleton_method(:SHGetFolderPathW) { |*, buf| buf.replace(""); 0 }
+      assert_equal ['C:\Users\Ada\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Demo.lnk',
+                    'C:\Users\Ada\Desktop\Demo.lnk'], sandbox.shortcuts_for("Demo")
+
+      setup_ffi.define_singleton_method(:SHGetFolderPathW) { |*| -1 }
+      assert_equal ['C:\Users\Ada\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Demo.lnk',
+                    'C:\Users\Ada\Desktop\Demo.lnk'], sandbox.shortcuts_for("Demo")
+    ensure
+      ENV["APPDATA"], ENV["USERPROFILE"] = old_appdata, old_profile
+    end
+  end
+
+  def test_windows_setup_uninstall_keeps_manifest_if_tracked_items_remain
+    sandbox, win, setup_ffi, = windows_setup_sandbox
+    win.define_singleton_method(:malloc) { |size| "buf:#{size}" }
+    win.define_singleton_method(:free) { |_| nil }
+    setup_ffi.define_singleton_method(:SHGetFolderPathW) { |*, buf| buf.replace('C:\Users\Ada\OneDrive\Desktop'); 0 }
+    setup_ffi.define_singleton_method(:RegDeleteTreeW) { |_, _| 0 }
+    deleted = []
+    setup_ffi.define_singleton_method(:DeleteFileW) { |path| deleted << path; true }
+
+    Dir.mktmpdir do |dir|
+      home = File.join(dir, "home")
+      Dir.mkdir(home)
+      File.write("#{home}\\installed.txt", "Demo.exe\n\napp/\n")
+      sandbox.define_method(:own_program) { "#{home}\\Demo.exe" }
+      sandbox.define_method(:current_user_registry) { :reg }
+      uninstalled = nil
+      sandbox.define_method(:start_program) { |cmd, _| uninstalled = cmd; :proc }
+
+      old_appdata = ENV["APPDATA"]
+      begin
+        ENV["APPDATA"] = 'C:\Users\Ada\AppData\Roaming'
+        sandbox::Setup.uninstall("Demo", true)
+      ensure
+        ENV["APPDATA"] = old_appdata
+      end
+
+      assert_includes deleted, 'C:\Users\Ada\OneDrive\Desktop\Demo.lnk'
+      refute_includes uninstalled, "del /q \"#{home}\\\""
+      del_exe = uninstalled.index("del /q \"#{home}\\Demo.exe\"")
+      rm_app = uninstalled.index("rmdir /s /q \"#{home}\\app\"")
+      check_exe = uninstalled.index("(if exist \"#{home}\\Demo.exe\" exit 1)")
+      check_app = uninstalled.index("(if exist \"#{home}\\app\" exit 1)")
+      del_list = uninstalled.index("del /q \"#{home}\\installed.txt\"")
+      assert_operator del_exe, :<, check_exe
+      assert_operator rm_app, :<, check_app
+      assert_operator check_exe, :<, del_list
+      assert_operator check_app, :<, del_list
+    end
+  end
+
   def test_linux_deb_tar_and_zip
     { "linux-x86_64" => "amd64", "linux-arm64" => "arm64" }.each do |platform, architecture|
       in_app do |dir|
