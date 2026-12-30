@@ -36,6 +36,7 @@ end
 | `app.version` | Three numbers, shown by the system and in file names | `1.0.0` |
 | `app.window` | Initial `width:` and `height:` | 1100 × 760 |
 | `app.window` | Optional `min_width:` and `min_height:` for the desktop web view | System minimum |
+| `app.window` | Optional `autoplay: true` to allow media playback without a user gesture | System policy |
 | `app.icon` | One PNG, converted to `.icns`, `.ico` and the Linux menu icon | `public/icon.png` |
 | `app.icon macos:, windows:, linux:` | Your own `.icns`, `.ico` or `.png` for one system, used as it is | Made from `app.icon` |
 | `app.splash` | Shown while the app loads | Icon and name |
@@ -52,12 +53,16 @@ Mistakes are reported before anything is built, in the file's own terms:
 werb: werb.rb: app.version must be three numbers, such as 1.2.0.
 ```
 
-## Window size
+## Window
 
 Set either minimum or both, in logical pixels. The minimum applies to the
 page area, excluding the title bar and borders. If the starting size is
 smaller, the window opens at the minimum. Omit a minimum to leave that
 dimension up to the system.
+
+Set `autoplay: true` to allow audio and video playback without a prior user
+gesture across macOS, Windows and Linux desktop web views (note: elevated
+Windows processes ignore `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`).
 
 ## Splash screen
 

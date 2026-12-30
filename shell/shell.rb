@@ -44,7 +44,7 @@ end
 
 def open_window(identity)
   Desktop.open(identity.name, identity.width, identity.height, identity.min_width, identity.min_height,
-               identity.icon_path, identity.splash_page)
+               identity.icon_path, identity.splash_page, identity.autoplay)
 end
 
 target = ARGV[0]

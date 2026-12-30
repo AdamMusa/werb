@@ -227,7 +227,7 @@ end
 
 module Desktop
   # Opens the window and shows the splash page. icon_path may be empty.
-  def self.open(title, width, height, min_width, min_height, icon_path, splash_html)
+  def self.open(title, width, height, min_width, min_height, icon_path, splash_html, autoplay)
     $app_name = title
     $app = ObjC.msg(objc_class("NSApplication"), selector("sharedApplication"))
     ObjC.msg_l($app, selector("setActivationPolicy:"), 0)
@@ -269,7 +269,10 @@ module Desktop
     $window = make_window(frame)
     ObjC.msg_p($window, selector("setDelegate:"), $shell)
     ObjC.msg($window, selector("center"))
-    $webview = make_webview(frame, ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new")))
+    configuration = ObjC.msg(objc_class("WKWebViewConfiguration"), selector("new"))
+    # 0 = WKAudiovisualMediaTypeNone
+    ObjC.msg_l(configuration, selector("setMediaTypesRequiringUserActionForPlayback:"), 0) if autoplay
+    $webview = make_webview(frame, configuration)
     ObjC.msg_p($window, selector("setContentView:"), $webview)
     load_html(splash_html)
     ObjC.msg_p($window, selector("makeKeyAndOrderFront:"), nil)
