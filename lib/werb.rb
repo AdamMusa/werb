@@ -109,7 +109,7 @@ module Werb
 
     def initialize
       @window, @splash, @icons, @categories, @bundle = {}, {}, {}, nil, nil
-      @mobile, @ios, @android, @icon_art, @permissions, @macos = {}, {}, {}, {}, {}, {}
+      @mobile, @ios, @android, @icon_art, @permissions, @macos, @linux = {}, {}, {}, {}, {}, {}, {}
     end
 
     # app.bundle true                    ship the app itself: its files, its server, its interpreter and dependencies
@@ -185,6 +185,9 @@ module Werb
     # app.macos sign: false                  ad hoc only
     def macos(**options) = @macos.merge!(options.transform_keys(&:to_s))
 
+    # app.linux depends: ["ffmpeg", "libc6 (>= 2.38)"]   extra Debian package dependencies (.deb)
+    def linux(**options) = @linux.merge!(options.transform_keys(&:to_s))
+
     # app.android keystore: "android/release.p12", password: ENV["ANDROID_KEYSTORE_PASSWORD"]
     # app.android processors: %w[arm64 x86_64]   the release .apk also for x86_64 (emulators, some Chromebooks)
     def android(**options) = @android.merge!(options.transform_keys(&:to_s))
@@ -193,7 +196,7 @@ module Werb
       settings = { "name" => name, "url" => url, "server" => server, "identifier" => identifier, "version" => version, "icon" => icon,
                    "description" => description, "publisher" => publisher, "email" => email, "license" => license,
                    "homepage" => homepage, "categories" => @categories, "copyright" => copyright, "icons" => @icons, "icon_art" => @icon_art, "permissions" => @permissions,
-                   "window" => @window, "splash" => @splash, "mobile" => @mobile, "ios" => @ios, "android" => @android, "macos" => @macos }.reject { |_, value| value.nil? || value == {} }
+                   "window" => @window, "splash" => @splash, "mobile" => @mobile, "ios" => @ios, "android" => @android, "macos" => @macos, "linux" => @linux }.reject { |_, value| value.nil? || value == {} }
       # (A bundled app's options may be empty: `app.bundle true` alone still says "bundle".)
       settings["bundle"] = @bundle if @bundle
       settings["setup"] = setup unless setup.nil?
@@ -323,9 +326,13 @@ module Werb
     def license     = data["license"] || "Proprietary"
     def publisher   = data["publisher"] || name
     def maintainer  = "#{publisher} <#{data["email"] || "nobody@localhost"}>"
+    def linux_depends = Array(data.dig("linux", "depends"))
 
     ICON_KINDS = { "macos" => %w[.icns], "windows" => %w[.ico], "linux" => %w[.png .svg], "ios" => %w[.png], "android" => %w[.png] }.freeze
     MOBILE_OPTIONS = { "orientation" => %w[portrait landscape all], "status_bar" => %w[light dark hidden] }.freeze
+    # Debian Policy §5.6.1 / §5.6.12 / §7.1: pkg[:arch] [(op version)] [| ...], single-line only.
+    DEB_DEPENDENCY_ITEM = /[a-z0-9][a-z0-9.+-]+(?::[a-z0-9][a-z0-9-]*)?(?:[ \t]*\([ \t]*(?:<<|<=|=|>=|>>)[ \t]*(?:\d+:)?\d[A-Za-z0-9.+~]*(?:-+[A-Za-z0-9.+~]+)*[ \t]*\))?/
+    DEB_DEPENDENCY = /\A#{DEB_DEPENDENCY_ITEM}(?:[ \t]*\|[ \t]*#{DEB_DEPENDENCY_ITEM})*\z/
 
     # Your own icon file for one system ("macos", "windows", "linux"), if config/werb.rb names one.
     def icon_for(system)
@@ -382,9 +389,13 @@ module Werb
         problem("app.permissions does not know #{name}: (it knows #{PERMISSIONS.join(", ")})") unless PERMISSIONS.include?(name)
         problem("app.permissions #{name}: needs the reason shown to the user, as text") if reason.to_s.strip.empty? || reason.to_s.match?(/[\r\n\0]/)
       end
-      { "ios" => %w[identity profile team sign], "macos" => %w[identity team notarize sign], "android" => %w[keystore password processors] }.each do |system, known|
+      { "ios" => %w[identity profile team sign], "macos" => %w[identity team notarize sign], "linux" => %w[depends], "android" => %w[keystore password processors] }.each do |system, known|
         unknown = (data[system] || {}).keys - known
         problem("app.#{system} does not know #{unknown.first}: (it knows #{known.join(", ")})") unless unknown.empty?
+      end
+      depends = data.dig("linux", "depends")
+      unless depends.nil? || (depends.is_a?(Array) && depends.all? { _1.is_a?(String) && _1.match?(DEB_DEPENDENCY) })
+        problem("app.linux depends: must be a list of Debian package dependencies, such as [\"ffmpeg\", \"libc6 (>= 2.38)\"]")
       end
       mobile = data["mobile"] || {}
       unknown = mobile.keys - %w[orientation status_bar background edge_to_edge pull_to_refresh loading build]

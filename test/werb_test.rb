@@ -180,6 +180,45 @@ class WerbTest < Minitest::Test
     end
   end
 
+  def test_linux_deb_extra_depends
+    in_app do |dir|
+      deps = [
+        "libgtk-3-0",
+        "libc6:amd64 ( >= 2.38~rc1 )",
+        "python3:any",
+        "libstdc++6",
+        "ffmpeg (>= 7:6.1.1-3ubuntu5) | libav-tools",
+        "zenity",
+        "zenity"
+      ]
+      config = configure(dir, "  app.linux depends: #{deps.inspect}")
+      result = Werb::Builder.new(config, platform: "linux-x86_64", formats: ["deb"]).build
+      control = untar(deb_parts(File.binread(result[:deb]))["control.tar.gz"])["./control"]
+      assert_includes control, "Depends: libgtk-3-0, libwebkit2gtk-4.1-0, libc6:amd64 ( >= 2.38~rc1 ), python3:any, libstdc++6, ffmpeg (>= 7:6.1.1-3ubuntu5) | libav-tools, zenity\n"
+      refute_includes File.read("#{result[:app]}/desktop.conf"), "ffmpeg"
+
+      assert_empty configure(dir, "  app.linux depends: nil").validate!.linux_depends
+      assert_empty configure(dir, "  app.linux depends: []").validate!.linux_depends
+
+      error = assert_raises(Werb::Error) { configure(dir, '  app.linux requires: ["ffmpeg"]').validate! }
+      assert_match(/app\.linux does not know requires/, error.message)
+
+      [
+        '"ffmpeg"', '[""]', '[" ffmpeg "]', '["a"]', '["UPPER"]',
+        '["ffmpeg, zenity"]', '["ffmpeg\nPriority: required"]',
+        '["ffmpeg\n(>= 1.0)"]', '["ffmpeg |\npriority:required"]',
+        '["ffmpeg (>=\n1.0)"]', '["ffmpeg\r\n| zenity"]',
+        '["ffmpeg:"]', '["a:b:c"]', '["ffmpeg:amd.64"]', '["ffmpeg:-amd64"]',
+        '["bad (>= )"]', '["libc6 (>= :1.0)"]', '["libc6 (>= 1.0-)"]',
+        '["libc6 (>= -1.0)"]', '["libc6 (>= 2.38:1)"]', '["libc6 (>= abc)"]',
+        '[123]'
+      ].each do |bad|
+        error = assert_raises(Werb::Error, bad) { configure(dir, "  app.linux depends: #{bad}").validate! }
+        assert_match(/app\.linux depends: must be a list of Debian package dependencies/, error.message)
+      end
+    end
+  end
+
   def deb_parts(deb)
     parts, at = {}, 8
     while at < deb.bytesize

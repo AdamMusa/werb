@@ -240,6 +240,7 @@ module Werb
     def debian_package(folder, executable, settings)
       architecture = @platform.end_with?("arm64") ? "arm64" : "amd64"
       files = linux_files(folder, executable, settings)
+      depends = (["libgtk-3-0", "libwebkit2gtk-4.1-0"] + @config.linux_depends).uniq
       control = <<~CONTROL
         Package: #{executable}
         Version: #{@config.version}
@@ -248,7 +249,7 @@ module Werb
         Architecture: #{architecture}
         Maintainer: #{@config.maintainer}
         Installed-Size: #{(files.sum { _3.bytesize } / 1024.0).ceil}
-        Depends: libgtk-3-0, libwebkit2gtk-4.1-0
+        Depends: #{depends.join(", ")}
         #{"Homepage: #{@config.homepage}\n" if @config.homepage}Description: #{@config.description.lines.first.to_s.strip}
       CONTROL
       Archive.deb(File.join(@dist, "#{executable}_#{@config.version}_#{architecture}.deb"), control: control, files: files)
