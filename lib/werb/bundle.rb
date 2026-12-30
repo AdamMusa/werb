@@ -88,10 +88,14 @@ module Werb
         if File.directory?(from)
           copy_tree(from, to, inside, &skip)
         elsif File.file?(from)
-          FileUtils.cp(from, to)
-          File.chmod((File.stat(from).mode & 0o777) | 0o600, to)
+          copy_file(from, to)
         end
       end
+    end
+
+    def self.copy_file(from, to)
+      FileUtils.cp(from, to)
+      File.chmod((File.stat(from).mode & 0o777) | 0o600, to)
     end
 
     # A pattern as a description writes it, as an expression: * stays inside a
@@ -168,7 +172,7 @@ module Werb
     end
 
     # The interpreter's folder into runtime/, with the description's other
-    # folders, second names and written files.
+    # files or folders, second names and written files.
     def copy_runtime
       if @source
         include = @plan.list("include").map { Bundle.pattern(fill(_1)) }
@@ -185,7 +189,13 @@ module Werb
       end
       @plan.table("carry").each do |place, source|
         source = fill(source)
-        Bundle.copy_tree(source, File.join(@folder, fill(place))) if File.directory?(source) && !Dir.empty?(source)
+        target = File.join(@folder, fill(place))
+        if File.directory?(source) && !Dir.empty?(source)
+          Bundle.copy_tree(source, target)
+        elsif File.file?(source)
+          FileUtils.mkdir_p(File.dirname(target))
+          Bundle.copy_file(source, target)
+        end
       end
       @plan.table("copy").each do |copy, original|
         copy, original = File.join(@folder, fill(copy)), File.join(@folder, fill(original))

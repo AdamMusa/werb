@@ -1085,6 +1085,8 @@ class WerbTest < Minitest::Test
       assert_equal "%{app}/Gemfile", conf["env.BUNDLE_GEMFILE"]
       assert_equal "development:test", conf["env.BUNDLE_WITHOUT"]
       assert_equal "%{root}/runtime/lib/ruby/#{version}:%{root}/runtime/lib/ruby/#{version}/#{arch}", conf["env.RUBYLIB"] unless windows
+      assert_equal "%{root}/runtime/ssl/cert.pem", conf["env.SSL_CERT_FILE"] if windows
+      assert_equal "/etc/ssl/cert.pem", conf["env.SSL_CERT_FILE"] if Werb.platform.start_with?("macos")
       refute_includes File.read("#{root}/desktop.conf"), dir, "nothing in the settings names a folder of this computer"
 
       # the app's files, without what the ignore list names
@@ -1098,6 +1100,7 @@ class WerbTest < Minitest::Test
       ruby = "#{root}/runtime/bin/#{windows ? "ruby.exe" : "ruby"}"
       assert File.file?(ruby)
       assert File.file?("#{root}/runtime/bin/rubyw.exe") if windows
+      assert File.file?("#{root}/runtime/ssl/cert.pem") if windows
       assert File.file?("#{root}/runtime/lib/ruby/#{version}/rubygems.rb")
       assert File.file?("#{root}/runtime/lib/ruby/#{version}/#{arch}/rbconfig.rb")
       refute_empty Dir["#{root}/runtime/lib/ruby/gems/#{version}/specifications/default/bundler-*.gemspec"]
@@ -1106,9 +1109,9 @@ class WerbTest < Minitest::Test
       assert_match(/\A# Left empty by werb/, File.read("#{root}/runtime/lib/ruby/#{version}/rubygems/defaults/operating_system.rb")) unless windows
 
       # That interpreter runs from where it now is, with nothing of this computer's in its environment.
-      env = conf.select { |key, _| %w[env.RUBYLIB env.RUBYOPT env.LD_LIBRARY_PATH].include?(key) }.to_h { |key, value| [key.delete_prefix("env."), value.gsub("%{root}", root)] }
-      env = windows ? ENV.to_h.reject { |key, _| key.match?(/\A(RUBY|GEM_|BUNDLE)/i) }.merge(env, "PATH" => "#{ENV["SystemRoot"]}\\System32") : env.merge("HOME" => Dir.home, "PATH" => "/usr/bin:/bin")
-      out, status = Open3.capture2e(env, ruby, "-e", "require 'json'; require 'openssl'; require 'psych'; require 'bundler'; print [RbConfig::CONFIG['prefix'], Gem.default_dir, $LOAD_PATH.grep_v(/\\A\#{Regexp.escape(RbConfig::CONFIG['prefix'])}/i)].to_json", unsetenv_others: true)
+      env = conf.select { |key, _| %w[env.RUBYLIB env.RUBYOPT env.LD_LIBRARY_PATH env.SSL_CERT_FILE].include?(key) }.to_h { |key, value| [key.delete_prefix("env."), value.gsub("%{root}", root)] }
+      env = windows ? ENV.to_h.reject { |key, _| key.match?(/\A(RUBY|GEM_|BUNDLE|SSL_CERT_)/i) }.merge(env, "PATH" => "#{ENV["SystemRoot"]}\\System32") : env.merge("HOME" => Dir.home, "PATH" => "/usr/bin:/bin")
+      out, status = Open3.capture2e(env, ruby, "-e", "require 'json'; require 'openssl'; require 'psych'; require 'bundler'; OpenSSL::X509::Store.new.add_file(ENV['SSL_CERT_FILE']) if ENV['SSL_CERT_FILE']; print [RbConfig::CONFIG['prefix'], Gem.default_dir, $LOAD_PATH.grep_v(/\\A\#{Regexp.escape(RbConfig::CONFIG['prefix'])}/i)].to_json", unsetenv_others: true)
       assert status.success?, out
       prefix, gems, foreign = JSON.parse(out)
       assert_equal File.realpath("#{root}/runtime").downcase, File.realpath(prefix).downcase, "the interpreter finds itself inside the app"
@@ -1199,6 +1202,93 @@ class WerbTest < Minitest::Test
       assert Werb::Config.load("#{dir}/app").validate!
     ensure
       ENV["PATH"] = old
+    end
+  end
+
+  def test_ruby_bundle_configures_ca_certificates
+    in_bundled_app do |dir|
+      windows = Werb::Plan.new(dir, {}, platform: "windows-x86_64")
+      assert_equal "%{ca_file}", windows.table("carry")["runtime/ssl/cert.pem"]
+      assert_equal "%{runtime}/ssl/cert.pem", windows.table("env")["SSL_CERT_FILE"]
+      probe_args = windows.table("probe")["ca_file"]
+      refute_nil probe_args
+
+      fallback = File.join(dir, "fallback.pem")
+      File.write(fallback, "PEM\n")
+      out, status = Open3.capture2e({ "SSL_CERT_FILE" => fallback }, RbConfig.ruby, *probe_args)
+      assert status.success?, out
+      refute_empty out.strip
+      assert File.file?(out.strip)
+
+      if Gem.win_platform?
+        out, status = Open3.capture2e({ "SSL_CERT_FILE" => nil }, RbConfig.ruby, *probe_args)
+        assert status.success?, out
+        refute_empty out.strip
+        assert File.file?(out.strip)
+      end
+
+      macos = Werb::Plan.new(dir, {}, platform: "macos-arm64")
+      assert_equal "/etc/ssl/cert.pem", macos.table("env")["SSL_CERT_FILE"]
+      refute macos.table("carry").key?("runtime/ssl/cert.pem")
+
+      linux = Werb::Plan.new(dir, {}, platform: "linux-x86_64")
+      refute linux.table("env").key?("SSL_CERT_FILE")
+    end
+  end
+
+  def test_carry_supports_files_and_folders
+    skip "no runtime for #{Werb.platform} in this checkout" unless File.file?(Werb.shell_path(Werb.platform))
+    Dir.mktmpdir do |dir|
+      dir = File.realpath(dir)
+      FileUtils.mkdir_p(["#{dir}/lang/bin", "#{dir}/certs", "#{dir}/extra", "#{dir}/empty", "#{dir}/shop"])
+      File.write("#{dir}/lang/bin/talk", "#!/bin/sh\nexit 0\n")
+      File.chmod(0o755, "#{dir}/lang/bin/talk") unless Gem.win_platform?
+      readonly = "#{dir}/certs/ca.pem"
+      File.write(readonly, "PEM-DATA\n")
+      File.chmod(0o444, readonly)
+      File.write("#{dir}/extra/note.txt", "kept\n")
+      carry = {
+        "runtime/ssl/cert.pem" => readonly,
+        "runtime/extra" => "#{dir}/extra",
+        "runtime/empty" => "#{dir}/empty",
+        "runtime/ssl/missing.pem" => "",
+        "runtime/absent/file.pem" => "#{dir}/certs/nope.pem"
+      }
+      unless Gem.win_platform?
+        File.symlink(readonly, "#{dir}/certs/link.pem")
+        File.symlink("#{dir}/certs/nope.pem", "#{dir}/certs/broken.pem")
+        carry["runtime/ssl/linked.pem"] = "#{dir}/certs/link.pem"
+        carry["runtime/ssl/broken.pem"] = "#{dir}/certs/broken.pem"
+      end
+      File.write("#{dir}/shop/werb.rb", <<~RUBY)
+        Werb.configure do |app|
+          app.name = "Shop"
+          app.bundle runtime: #{"#{dir}/lang".inspect},
+                     carry: #{carry.inspect},
+                     env: { "SSL_CERT_FILE" => "%{runtime}/ssl/cert.pem" }
+          app.server = "talk --host 127.0.0.1 --port %{port}"
+        end
+      RUBY
+      result = Dir.chdir("#{dir}/shop") { Werb::Builder.new(Werb::Config.load("#{dir}/shop"), platform: Werb.platform).build }
+      root = Werb.platform.start_with?("macos") ? "#{result[:app]}/Contents/Resources" : result[:app]
+
+      copied = "#{root}/runtime/ssl/cert.pem"
+      assert_equal "PEM-DATA\n", File.read(copied)
+      assert File.writable?(copied)
+      assert_equal 0o600, File.stat(copied).mode & 0o600 unless Gem.win_platform?
+      assert_equal "kept\n", File.read("#{root}/runtime/extra/note.txt")
+      refute File.exist?("#{root}/runtime/empty")
+      refute File.exist?("#{root}/runtime/ssl/missing.pem")
+      refute File.exist?("#{root}/runtime/absent")
+      unless Gem.win_platform?
+        linked = "#{root}/runtime/ssl/linked.pem"
+        assert File.file?(linked) && !File.symlink?(linked)
+        assert_equal "PEM-DATA\n", File.read(linked)
+        refute File.exist?("#{root}/runtime/ssl/broken.pem")
+      end
+      assert_includes File.read("#{root}/desktop.conf"), "env.SSL_CERT_FILE=%{root}/runtime/ssl/cert.pem\n"
+    ensure
+      File.chmod(0o644, readonly) if readonly && File.exist?(readonly)
     end
   end
 
