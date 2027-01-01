@@ -45,6 +45,7 @@ end
 | `app.license` | Licence named in the `.rpm` | `Proprietary` |
 | `app.copyright` | Shown by macOS in *Get Info* | none |
 | `app.categories` | Sections of the Linux applications menu | `"Utility"` |
+| `app.linux depends:` | Extra Debian package dependencies added to `.deb` `Depends:`, such as `["ffmpeg", "libc6 (>= 2.38)"]` | none |
 
 Mistakes are reported before anything is built, in the file's own terms:
 
