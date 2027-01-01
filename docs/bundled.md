@@ -200,7 +200,7 @@ found (more to `exclude`, another `env` entry, your own `install`).
 |---|---|
 | `runtime` | The interpreter's folder on this computer, carried into the package as `runtime/` |
 | `include`, `exclude` | What of that folder is carried, and what is not (`*` within a name, `**` across folders) |
-| `carry` | Other folders to carry: place in the package => folder on this computer |
+| `carry` | Other files or folders to carry: place in the package => path on this computer |
 | `copy`, `write` | A file under a second name; a file with the text you give |
 | `path` | Folders of the package that hold programs. The first word of a command is looked for there |
 | `install` | Commands run in the copy of the app to bring its dependencies in (`install_env`, `install_unset`: their environment) |

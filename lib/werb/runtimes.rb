@@ -15,7 +15,7 @@ module Werb
   #   runtime       the interpreter's own folder, carried into the package as runtime/
   #   include       what of that folder is carried (all of it when not given)
   #   exclude       what of it is not
-  #   carry         other folders to carry: place in the package => folder on this computer
+  #   carry         other files or folders to carry: place in the package => path on this computer
   #   copy          files to have under a second name: copy => original, both in the package
   #   write         files to write: place in the package => text
   #   path          folders of the package that hold programs, searched first to last
@@ -92,8 +92,25 @@ module Werb
             "runtime/lib/ruby/%{ruby_version}/werb_only.rb" => "root = File.expand_path(\"../../../..\", __dir__).downcase\n$LOAD_PATH.select! { |folder| File.expand_path(folder).downcase.start_with?(root) }\n"
           }
         },
-        # Ruby for Windows runs from any folder, and keeps the libraries it loads beside its programs.
-        "windows" => { "include" => ["bin/ruby.exe", "bin/rubyw.exe", "bin/*.dll", "bin/ruby_builtin_dlls", "lib/ruby/site_ruby"] }
+        # Bundled OpenSSL on macOS may point at Homebrew or a build-host prefix; use macOS's system CA bundle.
+        "macos" => { "env" => { "SSL_CERT_FILE" => "/etc/ssl/cert.pem" } },
+        # Ruby for Windows runs from any folder, keeps the libraries it loads
+        # beside its programs, and carries its CA bundle for relocated OpenSSL.
+        "windows" => {
+          "probe" => {
+            "ca_file" => [
+              "-e",
+              "require 'openssl'; p = RbConfig::CONFIG['prefix']; " \
+              "path = [File.join(p, 'ssl/cert.pem'), File.join(p, 'bin/etc/ssl/cert.pem'), " \
+              "File.join(p, 'lib/ruby', RbConfig::CONFIG['ruby_version'], 'etc/ssl/cert.pem'), " \
+              "OpenSSL::X509::DEFAULT_CERT_FILE, ENV['SSL_CERT_FILE']].compact.find { File.file?(_1) }; " \
+              "abort 'No CA certificate bundle found for OpenSSL; set SSL_CERT_FILE.' unless path; print path"
+            ]
+          },
+          "include" => ["bin/ruby.exe", "bin/rubyw.exe", "bin/*.dll", "bin/ruby_builtin_dlls", "lib/ruby/site_ruby"],
+          "carry" => { "runtime/ssl/cert.pem" => "%{ca_file}" },
+          "env" => { "SSL_CERT_FILE" => "%{runtime}/ssl/cert.pem" }
+        }
       },
       "rules" => [
         { "name" => "Rack", "if" => { "files" => ["config.ru"] }, "server" => "bundle exec rackup -o 127.0.0.1 -p %{port}" },
