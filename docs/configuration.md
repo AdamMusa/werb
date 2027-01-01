@@ -45,6 +45,7 @@ end
 | `app.homepage` | Listed in Linux packages | none |
 | `app.license` | Licence named in the `.rpm` | `Proprietary` |
 | `app.copyright` | Shown by macOS in *Get Info* | none |
+| `app.macos minimum_version:` | Minimum macOS version (`LSMinimumSystemVersion` in `Info.plist`, `"11.0"` or higher) | `"11.0"` |
 | `app.categories` | Sections of the Linux applications menu | `"Utility"` |
 | `app.linux depends:` | Extra Debian package dependencies added to `.deb` `Depends:`, such as `["ffmpeg", "libc6 (>= 2.38)"]` | none |
 
