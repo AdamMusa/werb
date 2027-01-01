@@ -84,6 +84,110 @@ class WerbTest < Minitest::Test
     end
   end
 
+  def test_window_autoplay
+    in_app do |dir|
+      refute_includes configure(dir, "app.window width: 1000").to_conf, "window.autoplay"
+      refute Identity.new(dir, "missing.conf", "Example").autoplay
+
+      config = configure(dir, "app.window autoplay: true")
+      assert config.validate!
+      assert_includes config.to_conf, "window.autoplay=true\n"
+      app = Werb::Builder.new(config, platform: "linux-x86_64").build[:app]
+      assert Identity.new(app, File.join(app, "desktop.conf"), "Example").autoplay
+
+      off = configure(dir, "app.window autoplay: false")
+      assert off.validate!
+      assert_includes off.to_conf, "window.autoplay=off\n"
+      File.write("desktop.conf", off.to_conf)
+      refute Identity.new(dir, "desktop.conf", "Example").autoplay
+    end
+
+    params = "(title, width, height, min_width, min_height, icon_path, splash_html, autoplay)"
+    assert_includes File.read("#{ROOT}/shell/desktop_core.rb", encoding: "UTF-8"), "Desktop.open#{params}"
+    assert_includes File.read("#{ROOT}/shell/shell.rb", encoding: "UTF-8"), "identity.autoplay)"
+
+    linux = File.read("#{ROOT}/shell/desktop_linux.rb", encoding: "UTF-8")
+    assert_includes linux, "def self.open#{params}"
+    gtk = Module.new do
+      class << self
+        attr_accessor :calls
+        def Names_new = []
+        def Names_set_first(n, p) = (n[0] = p)
+        def GValue_new = {}
+        def g_strdup(s) = "dup:#{s}"
+        def g_free(p) = (calls << [:free, p])
+        def webkit_autoplay_policy_get_type = :autoplay_enum
+        def webkit_website_policies_get_type = :policies_type
+        def webkit_web_view_get_type = :webview_type
+        def g_value_init(v, t) = (v[:type] = t)
+        def g_value_set_enum(v, e) = (v[:enum] = e)
+        def g_value_set_object(v, o) = (v[:obj] = o)
+        def g_value_unset(v) = v.clear
+        def g_object_unref(o) = (calls << [:unref, o])
+        def g_object_new_with_properties(type, count, names, val)
+          calls << [:new, type, count, names.dup, val.dup]
+          type == :policies_type ? :policies_obj : :webview_obj
+        end
+      end
+    end
+    gtk.calls = []
+    linux_fn = linux[/^def make_autoplay_webview.*?^end$/m] or flunk "Missing make_autoplay_webview"
+    linux_box = Module.new do
+      const_set(:Gtk, gtk)
+      module_eval(linux_fn, "#{ROOT}/shell/desktop_linux.rb")
+      extend self
+    end
+    assert_equal :webview_obj, linux_box.make_autoplay_webview
+    assert_includes gtk.calls, [:new, :policies_type, 1, ["dup:autoplay"], { type: :autoplay_enum, enum: 0 }]
+    assert_includes gtk.calls, [:new, :webview_type, 1, ["dup:website-policies"], { type: :policies_type, obj: :policies_obj }]
+    assert_includes gtk.calls, [:unref, :policies_obj]
+
+    macos = File.read("#{ROOT}/shell/desktop_macos.rb", encoding: "UTF-8")
+    assert_includes macos, "def self.open#{params}"
+    assert_includes macos, 'selector("setMediaTypesRequiringUserActionForPlayback:"), 0'
+
+    windows = File.read("#{ROOT}/shell/desktop_windows.rb", encoding: "UTF-8")
+    assert_includes windows, "def self.open#{params}"
+    assert_operator windows.index("enable_autoplay if autoplay"), :<, windows.index('Win.LoadLibraryW(wide("WebView2Loader.dll"))')
+    win_fn = windows[/^  def self\.enable_autoplay.*?^  end$/m] or flunk "Missing enable_autoplay"
+    win_ffi = Module.new do
+      class << self
+        attr_accessor :current, :written, :freed
+        def malloc(size) = "buf:#{size}"
+        def free(ptr) = (freed << ptr)
+        def GetEnvironmentVariableW(_var, buf, _size)
+          return 0 if current.nil?
+          return current.length + 1 if buf.nil?
+
+          buf.replace(current)
+          current.length
+        end
+        def SetEnvironmentVariableW(var, val)
+          written << [var, val]
+          true
+        end
+      end
+    end
+    win_box = Module.new do
+      const_set(:Win, win_ffi)
+      define_singleton_method(:wide) { |s| s }
+      define_singleton_method(:ruby_string) { |s| s }
+      module_eval(win_fn, "#{ROOT}/shell/desktop_windows.rb")
+    end
+    win_ffi.current, win_ffi.written, win_ffi.freed = nil, [], []
+    win_box.enable_autoplay
+    assert_equal [["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--autoplay-policy=no-user-gesture-required"]], win_ffi.written
+
+    win_ffi.current, win_ffi.written, win_ffi.freed = "--proxy-server=http://١٢٧", [], []
+    win_box.enable_autoplay
+    assert_equal [["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "--proxy-server=http://١٢٧ --autoplay-policy=no-user-gesture-required"]], win_ffi.written
+    refute_empty win_ffi.freed
+
+    win_ffi.current, win_ffi.written = "--autoplay-policy=user-gesture-required", []
+    win_box.enable_autoplay
+    assert_empty win_ffi.written
+  end
+
   def test_missing_config_is_explained
     in_app(config: false) do |dir|
       error = assert_raises(Werb::Error) { Werb::Config.load(dir) }
@@ -442,6 +546,8 @@ class WerbTest < Minitest::Test
         'app.window min_width: 0' => /app\.window min_width: must be a positive integer/,
         'app.window min_height: -1' => /app\.window min_height: must be a positive integer/,
         'app.window min_width: 12.5' => /app\.window min_width: must be a positive integer/,
+        'app.window autoplay: "yes"' => /app\.window autoplay: must be true or false/,
+        'app.window auto_play: true' => /app\.window does not know auto_play/,
         'app.url = "app.example.com"' => /app\.url must start with/,
         'app.homepage = "example.com"' => /app\.homepage must start with/,
         'app.icon = "public/missing.png"' => /app\.icon was not found/,

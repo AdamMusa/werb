@@ -143,7 +143,7 @@ module Werb
       @categories = [name.to_s]
     end
 
-    # app.window width: 1200, height: 800, min_width: 800, min_height: 500
+    # app.window width: 1200, height: 800, min_width: 800, min_height: 500, autoplay: true
     def window(**options) = @window.merge!(options.transform_keys(&:to_s))
 
     # app.splash background: "#0b1020", color: "#ffffff", text: "Starting…", html: "desktop/splash.html"
@@ -357,12 +357,16 @@ module Werb
       problem("app.homepage must start with https:// or http://") if homepage && !homepage.match?(%r{\Ahttps?://\S+\z})
       problem("app.identifier must look like com.example.app") unless identifier.match?(/\A[A-Za-z][A-Za-z0-9-]*(\.[A-Za-z0-9-]+)+\z/)
       problem("app.version must be three numbers, such as 1.2.0") unless version.match?(/\A\d+\.\d+\.\d+\z/)
+      window = data["window"] || {}
+      unknown_window = window.keys - %w[width height min_width min_height autoplay]
+      problem("app.window does not know #{unknown_window.first}: (it knows width, height, min_width, min_height, autoplay)") unless unknown_window.empty?
       %w[min_width min_height].each do |key|
-        value = data.dig("window", key)
+        value = window[key]
         next if value.nil? || (value.is_a?(Integer) && value.positive?)
 
         problem("app.window #{key}: must be a positive integer")
       end
+      problem("app.window autoplay: must be true or false") unless [nil, true, false].include?(window["autoplay"])
       problem("app.categories must be plain names such as Utility or Office") if categories.empty? || categories.any? { !_1.match?(/\A[A-Za-z][A-Za-z0-9-]*\z/) }
       if data["icon"]
         path = File.join(root, data["icon"])

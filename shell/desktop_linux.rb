@@ -14,6 +14,8 @@ module Gtk
 
   ffi_struct :Out, [[:value, :ptr]]
   ffi_struct :Length, [[:value, :long]]
+  ffi_struct :Names, [[:first, :ptr]]
+  ffi_struct :GValue, [[:type, :size_t], [:a, :uint64], [:b, :uint64]]
 
   ffi_func :gtk_init, [:ptr, :ptr], :void
   ffi_func :gtk_window_new, [:int], :ptr
@@ -26,6 +28,17 @@ module Gtk
   ffi_func :gtk_main, [], :void
   ffi_func :gtk_main_quit, [], :void
   ffi_func :webkit_web_view_new, [], :ptr
+  ffi_func :webkit_web_view_get_type, [], :size_t
+  ffi_func :webkit_website_policies_get_type, [], :size_t
+  ffi_func :webkit_autoplay_policy_get_type, [], :size_t
+  ffi_func :g_value_init, [:ptr, :size_t], :ptr
+  ffi_func :g_value_set_enum, [:ptr, :int], :void
+  ffi_func :g_value_set_object, [:ptr, :ptr], :void
+  ffi_func :g_value_unset, [:ptr], :void
+  ffi_func :g_strdup, [:str], :ptr
+  ffi_func :g_free, [:ptr], :void
+  ffi_func :g_object_new_with_properties, [:size_t, :uint32, :ptr, :ptr], :ptr
+  ffi_func :g_object_unref, [:ptr], :void
   ffi_func :webkit_web_view_load_uri, [:ptr, :str], :void
   ffi_func :webkit_web_view_load_html, [:ptr, :str, :ptr], :void
   ffi_func :webkit_web_view_get_title, [:ptr], :str
@@ -101,16 +114,39 @@ def stop_signal(number)
   LibC._exit(130)
 end
 
+# Non-variadic GObject construction avoids variadic C ABI issues under FFI.
+def make_autoplay_webview
+  names = Gtk.Names_new
+  value = Gtk.GValue_new
+  prop = Gtk.g_strdup("autoplay")
+  Gtk.Names_set_first(names, prop)
+  Gtk.g_value_init(value, Gtk.webkit_autoplay_policy_get_type)
+  Gtk.g_value_set_enum(value, 0) # 0 = WEBKIT_AUTOPLAY_ALLOW
+  policies = Gtk.g_object_new_with_properties(Gtk.webkit_website_policies_get_type, 1, names, value)
+  Gtk.g_value_unset(value)
+  Gtk.g_free(prop)
+
+  prop = Gtk.g_strdup("website-policies")
+  Gtk.Names_set_first(names, prop)
+  Gtk.g_value_init(value, Gtk.webkit_website_policies_get_type)
+  Gtk.g_value_set_object(value, policies)
+  webview = Gtk.g_object_new_with_properties(Gtk.webkit_web_view_get_type, 1, names, value)
+  Gtk.g_value_unset(value)
+  Gtk.g_free(prop)
+  Gtk.g_object_unref(policies)
+  webview
+end
+
 module Desktop
   # Opens the window and shows the splash page. icon_path may be empty.
-  def self.open(title, width, height, min_width, min_height, icon_path, splash_html)
+  def self.open(title, width, height, min_width, min_height, icon_path, splash_html, autoplay)
     $app_name = title
     Gtk.gtk_init(nil, nil)
     $window = Gtk.gtk_window_new(0)
     Gtk.gtk_window_set_title($window, title)
     Gtk.gtk_window_set_default_size($window, width, height)
     Gtk.gtk_window_set_icon_from_file($window, icon_path, nil) unless icon_path.empty?
-    $webview = Gtk.webkit_web_view_new
+    $webview = autoplay ? make_autoplay_webview : Gtk.webkit_web_view_new
     if min_width > 0 || min_height > 0
       Gtk.gtk_widget_set_size_request($webview, min_width > 0 ? min_width : -1, min_height > 0 ? min_height : -1)
     end

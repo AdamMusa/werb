@@ -102,6 +102,8 @@ module Win
   ffi_func :memset, [:ptr, :int, :size_t], :ptr
 
   ffi_func :GetModuleHandleW, [:ptr], :ptr
+  ffi_func :GetEnvironmentVariableW, [:ptr, :ptr, :uint32], :uint32
+  ffi_func :SetEnvironmentVariableW, [:ptr, :ptr], :bool
   ffi_func :LoadLibraryW, [:ptr], :ptr
   ffi_func :GetProcAddress, [:ptr, :str], :ptr
   ffi_func :MultiByteToWideChar, [:uint32, :uint32, :str, :int, :ptr, :int], :int
@@ -421,7 +423,7 @@ $arguments = nil
 
 module Desktop
   # Opens the window and shows the splash page. icon_path may be empty.
-  def self.open(title, width, height, min_width, min_height, icon_path, splash_html)
+  def self.open(title, width, height, min_width, min_height, icon_path, splash_html, autoplay)
     $app_name = title
     $min_width = min_width
     $min_height = min_height
@@ -446,7 +448,7 @@ module Desktop
     load_html(splash_html)
     Win.ShowWindow($window, 5)
     note "window created"
-    start_engine(title) unless ENV["WERB_NO_ENGINE"] # test hook: a window with no web view
+    start_engine(title, autoplay) unless ENV["WERB_NO_ENGINE"] # test hook: a window with no web view
   end
 
   # The window's icon comes from an .ico file beside the app's .png.
@@ -463,8 +465,24 @@ module Desktop
     Win.SendMessageW($window, 0x80, 0, small)
   end
 
+  def self.enable_autoplay
+    var = wide("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+    size = Win.GetEnvironmentVariableW(var, nil, 0)
+    flags = ""
+    if size > 0
+      buffer = Win.malloc(size * 2)
+      flags = ruby_string(buffer) if Win.GetEnvironmentVariableW(var, buffer, size) > 0
+      Win.free(buffer)
+    end
+    return if flags.include?("--autoplay-policy=")
+
+    updated = flags.empty? ? "--autoplay-policy=no-user-gesture-required" : "#{flags} --autoplay-policy=no-user-gesture-required"
+    Win.SetEnvironmentVariableW(var, wide(updated))
+  end
+
   # Starts WebView2. Its loader library sits beside the program.
-  def self.start_engine(title)
+  def self.start_engine(title, autoplay)
+    enable_autoplay if autoplay
     loader = Win.LoadLibraryW(wide("WebView2Loader.dll"))
     return fail_start("WebView2Loader.dll is missing from the app's folder.") if loader == nil
 
