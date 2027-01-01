@@ -423,7 +423,7 @@ $arguments = nil
 
 module Desktop
   # Opens the window and shows the splash page. icon_path may be empty.
-  def self.open(title, width, height, min_width, min_height, icon_path, splash_html, autoplay)
+  def self.open(title, width, height, min_width, min_height, maximized, icon_path, splash_html, autoplay)
     $app_name = title
     $min_width = min_width
     $min_height = min_height
@@ -446,7 +446,13 @@ module Desktop
                                   width * scale / 96, height * scale / 96, nil, nil, instance, nil)
     set_icon(icon_path)
     load_html(splash_html)
-    Win.ShowWindow($window, 5)
+    if maximized
+      # A shortcut's STARTUPINFO overrides the first ShowWindow call.
+      Win.ShowWindow($window, 3)
+      Win.ShowWindow($window, 3)
+    else
+      Win.ShowWindow($window, 5)
+    end
     note "window created"
     start_engine(title, autoplay) unless ENV["WERB_NO_ENGINE"] # test hook: a window with no web view
   end

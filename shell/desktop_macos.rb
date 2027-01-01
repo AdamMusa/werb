@@ -227,7 +227,7 @@ end
 
 module Desktop
   # Opens the window and shows the splash page. icon_path may be empty.
-  def self.open(title, width, height, min_width, min_height, icon_path, splash_html, autoplay)
+  def self.open(title, width, height, min_width, min_height, maximized, icon_path, splash_html, autoplay)
     $app_name = title
     $app = ObjC.msg(objc_class("NSApplication"), selector("sharedApplication"))
     ObjC.msg_l($app, selector("setActivationPolicy:"), 0)
@@ -275,6 +275,7 @@ module Desktop
     $webview = make_webview(frame, configuration)
     ObjC.msg_p($window, selector("setContentView:"), $webview)
     load_html(splash_html)
+    ObjC.msg_p($window, selector("zoom:"), nil) if maximized
     ObjC.msg_p($window, selector("makeKeyAndOrderFront:"), nil)
     $window_number = ObjC.msg_long($window, selector("windowNumber"))
     ObjC.msg_l($app, selector("activateIgnoringOtherApps:"), 1)

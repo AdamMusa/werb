@@ -81,7 +81,46 @@ class WerbTest < Minitest::Test
       defaults = Identity.new(dir, "missing.conf", "Example")
       assert_equal [0, 0], [defaults.min_width, defaults.min_height]
       assert_equal [1100, 760], [defaults.width, defaults.height]
+      refute defaults.maximized
     end
+  end
+
+  def test_window_maximized
+    in_app do |dir|
+      config = configure(dir, "app.window width: 1280, height: 800, min_width: 1024, min_height: 640, maximized: true, autoplay: true")
+      app = Werb::Builder.new(config, platform: "linux-x86_64").build[:app]
+      identity = Identity.new(app, File.join(app, "desktop.conf"), "Example")
+      assert identity.maximized
+      assert identity.autoplay
+      assert_equal [1280, 800, 1024, 640], [identity.width, identity.height, identity.min_width, identity.min_height]
+
+      off = configure(dir, "app.window maximized: false")
+      assert off.validate!
+      File.write("desktop.conf", off.to_conf)
+      refute Identity.new(dir, "desktop.conf", "Example").maximized
+    end
+  end
+
+  def test_desktop_shells_wire_maximized_consistently
+    params = "(title, width, height, min_width, min_height, maximized, icon_path, splash_html, autoplay)"
+    core = File.read("#{ROOT}/shell/desktop_core.rb", encoding: "UTF-8")
+    assert_includes core, "Desktop.open#{params}"
+    shell = File.read("#{ROOT}/shell/shell.rb", encoding: "UTF-8")
+    assert_includes shell, "Desktop.open(identity.name, identity.width, identity.height, identity.min_width, identity.min_height,\n               identity.maximized, identity.icon_path, identity.splash_page, identity.autoplay)"
+
+    linux = File.read("#{ROOT}/shell/desktop_linux.rb", encoding: "UTF-8")
+    assert_includes linux, "def self.open#{params}"
+    assert_includes linux, "ffi_func :gtk_window_maximize, [:ptr], :void"
+    assert_operator linux.index("Gtk.gtk_window_maximize($window) if maximized"), :<, linux.index("Gtk.gtk_widget_show_all($window)")
+
+    windows = File.read("#{ROOT}/shell/desktop_windows.rb", encoding: "UTF-8")
+    assert_includes windows, "def self.open#{params}"
+    assert_includes windows, "Win.ShowWindow($window, 3)\n      Win.ShowWindow($window, 3)"
+    assert_includes windows, "Win.ShowWindow($window, 5)"
+
+    macos = File.read("#{ROOT}/shell/desktop_macos.rb", encoding: "UTF-8")
+    assert_includes macos, "def self.open#{params}"
+    assert_operator macos.index('ObjC.msg_p($window, selector("zoom:"), nil) if maximized'), :<, macos.index('ObjC.msg_p($window, selector("makeKeyAndOrderFront:"), nil)')
   end
 
   def test_window_autoplay
@@ -102,7 +141,7 @@ class WerbTest < Minitest::Test
       refute Identity.new(dir, "desktop.conf", "Example").autoplay
     end
 
-    params = "(title, width, height, min_width, min_height, icon_path, splash_html, autoplay)"
+    params = "(title, width, height, min_width, min_height, maximized, icon_path, splash_html, autoplay)"
     assert_includes File.read("#{ROOT}/shell/desktop_core.rb", encoding: "UTF-8"), "Desktop.open#{params}"
     assert_includes File.read("#{ROOT}/shell/shell.rb", encoding: "UTF-8"), "identity.autoplay)"
 
@@ -546,6 +585,8 @@ class WerbTest < Minitest::Test
         'app.window min_width: 0' => /app\.window min_width: must be a positive integer/,
         'app.window min_height: -1' => /app\.window min_height: must be a positive integer/,
         'app.window min_width: 12.5' => /app\.window min_width: must be a positive integer/,
+        'app.window maximized: "yes"' => /app\.window maximized: must be true or false/,
+        'app.window maximised: true' => /app\.window does not know maximised/,
         'app.window autoplay: "yes"' => /app\.window autoplay: must be true or false/,
         'app.window auto_play: true' => /app\.window does not know auto_play/,
         'app.url = "app.example.com"' => /app\.url must start with/,
