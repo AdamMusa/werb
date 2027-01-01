@@ -65,7 +65,7 @@ namespace :shell do
        *%w[-D_FILE_OFFSET_BITS=64 -DWIN32_LEAN_AND_MEAN -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -mcmodel=small
            -D_UCRT -D__MSVCRT_VERSION__=0xE00 -DSP_INT_OVERFLOW_MODE_RAISE],
        "#{out}/shell_gen.c", "#{out}/sp_bigint_none.o", "#{runtime}/libspinel_rt_nogc.a", "-static", "-L#{runtime}/win32",
-       *%w[-lm -lole32 -loleaut32 -lcrypt32 -luser32 -lws2_32 -lbcrypt -lwinpthread -lucrt
+       *%w[-lm -lole32 -loleaut32 -lcrypt32 -luser32 -lws2_32 -lshell32 -ladvapi32 -lbcrypt -lwinpthread -lucrt
            -Wl,--stack,8388608 -Wl,--gc-sections -mwindows -s],
        "-o", "#{out}/werb.exe"
     puts "#{out}/werb.exe: #{File.size("#{out}/werb.exe")} bytes"

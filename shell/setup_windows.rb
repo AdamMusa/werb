@@ -15,8 +15,10 @@
 
 module WinSetup
   ffi_lib "advapi32"
+  ffi_lib "shell32"
 
   ffi_func :GetModuleFileNameW, [:ptr, :ptr, :uint32], :uint32
+  ffi_func :SHGetFolderPathW, [:ptr, :int, :ptr, :uint32, :ptr], :int
   ffi_func :CreateDirectoryW, [:ptr, :ptr], :bool
   ffi_func :DeleteFileW, [:ptr], :bool
   ffi_func :fwrite, [:ptr, :size_t, :size_t, :ptr], :size_t
@@ -27,7 +29,10 @@ module WinSetup
   ffi_func :CoCreateInstance, [:ptr, :ptr, :uint32, :ptr, :ptr], :int
   ffi_func :CreateProcessW, [:ptr, :ptr, :ptr, :ptr, :int, :uint32, :ptr, :ptr, :ptr, :ptr], :bool
   ffi_func :WaitForSingleObject, [:ptr, :uint32], :uint32
+  ffi_func :GetExitCodeProcess, [:ptr, :ptr], :bool
+  ffi_func :CloseHandle, [:ptr], :bool
 
+  ffi_read_u32 :exit_code, 0
   ffi_write_u32 :set_a, 0
   ffi_write_u32 :set_b, 4
   ffi_write_u32 :set_c, 8
@@ -89,12 +94,12 @@ def copy_out(source, start, size, destination)
     got = Win.fread(buffer, 1, left < 65_536 ? left : 65_536, source)
     break if got == 0
 
-    WinSetup.fwrite(buffer, 1, got, out)
+    break if WinSetup.fwrite(buffer, 1, got, out) != got
     left -= got
   end
-  Win.fclose(out)
+  closed = Win.fclose(out)
   Win.free(buffer)
-  left == 0
+  closed == 0 && left == 0
 end
 
 def make_shortcut(shortcut, target, folder, icon)
@@ -139,16 +144,34 @@ end
 # left there, with the tar that is part of Windows 10 and 11.
 def unpack_folder(home, zip)
   folder = zip[0, zip.size - 4]
-  command = "cmd.exe /c (if exist \"#{home}\\#{folder}\" rmdir /s /q \"#{home}\\#{folder}\")" \
-            " & \"%SystemRoot%\\System32\\tar.exe\" -xf \"#{home}\\#{zip}\" -C \"#{home}\" & del /q \"#{home}\\#{zip}\""
+  target = "#{home}\\#{folder}"
+  command = "cmd.exe /c (if exist \"#{target}\" rmdir /s /q \"#{target}\")" \
+            " & (if exist \"#{target}\" exit 1)" \
+            " & \"%SystemRoot%\\System32\\tar.exe\" -xf \"#{home}\\#{zip}\" -C \"#{home}\""
   process = start_program(command, true)
-  WinSetup.WaitForSingleObject(process, 0xffff_ffff) if process != nil
-  File.exist?("#{home}\\#{folder}")
+  success = false
+  if process != nil
+    status = Win.malloc(4)
+    waited = WinSetup.WaitForSingleObject(process, 0xffff_ffff)
+    success = waited == 0 && WinSetup.GetExitCodeProcess(process, status) && WinSetup.exit_code(status) == 0
+    WinSetup.CloseHandle(process)
+    Win.free(status)
+  end
+  WinSetup.DeleteFileW(wide("#{home}\\#{zip}"))
+  success && File.exist?(target)
 end
 
 def shortcuts_for(name)
+  desktop = "#{ENV["USERPROFILE"] || "."}\\Desktop"
+  path = Win.malloc(520)
+  # 0x10 = CSIDL_DESKTOPDIRECTORY (follows OneDrive folder redirection)
+  if WinSetup.SHGetFolderPathW(nil, 0x10, nil, 0, path) == 0
+    resolved = ruby_string(path)
+    desktop = resolved unless resolved.empty?
+  end
+  Win.free(path)
   ["#{ENV["APPDATA"] || "."}\\Microsoft\\Windows\\Start Menu\\Programs\\#{name}.lnk",
-   "#{ENV["USERPROFILE"] || "."}\\Desktop\\#{name}.lnk"]
+   "#{desktop}\\#{name}.lnk"]
 end
 
 def ask(title, question) = Win.MessageBoxW(nil, wide(question), wide(title), 0x24) == 6
@@ -236,12 +259,23 @@ module Setup
     shortcuts_for(name).each { |shortcut| WinSetup.DeleteFileW(wide(shortcut)) }
     WinSetup.RegDeleteTreeW(current_user_registry, wide(UNINSTALL_KEY + name))
     # A running program cannot delete itself, so a helper does it a moment later.
+    # Leave installed.txt behind if any tracked item is still locked.
     command = "cmd.exe /c ping -n 3 127.0.0.1 >nul"
+    checks = ""
     File.read(list).each_line do |file|
-      name = file.chomp
-      command += name.end_with?("/") ? " & rmdir /s /q \"#{home}\\#{name[0, name.size - 1]}\"" : " & del /q \"#{home}\\#{name}\""
+      item = file.chomp
+      next if item.empty?
+
+      if item.end_with?("/")
+        target = "#{home}\\#{item[0, item.size - 1]}"
+        command += " & rmdir /s /q \"#{target}\""
+      else
+        target = "#{home}\\#{item}"
+        command += " & del /q \"#{target}\""
+      end
+      checks += " & (if exist \"#{target}\" exit 1)"
     end
-    command += " & del /q \"#{list}\" & rmdir \"#{home}\""
+    command += checks + " & del /q \"#{list}\" & rmdir \"#{home}\""
     start_program(command, true)
   end
 end
