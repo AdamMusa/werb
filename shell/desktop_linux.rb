@@ -25,19 +25,24 @@ module Gtk
   ffi_func :gtk_window_set_icon_from_file, [:ptr, :str, :ptr], :bool
   ffi_func :gtk_container_add, [:ptr, :ptr], :void
   ffi_func :gtk_widget_show_all, [:ptr], :void
+  ffi_func :gtk_settings_get_default, [], :ptr
   ffi_func :gtk_main, [], :void
   ffi_func :gtk_main_quit, [], :void
   ffi_func :webkit_web_view_new, [], :ptr
   ffi_func :webkit_web_view_get_type, [], :size_t
+  ffi_func :webkit_web_view_get_settings, [:ptr], :ptr
+  ffi_func :webkit_settings_get_hardware_acceleration_policy, [:ptr], :int
   ffi_func :webkit_website_policies_get_type, [], :size_t
   ffi_func :webkit_autoplay_policy_get_type, [], :size_t
   ffi_func :g_value_init, [:ptr, :size_t], :ptr
+  ffi_func :g_value_set_boolean, [:ptr, :int], :void
   ffi_func :g_value_set_enum, [:ptr, :int], :void
   ffi_func :g_value_set_object, [:ptr, :ptr], :void
   ffi_func :g_value_unset, [:ptr], :void
   ffi_func :g_strdup, [:str], :ptr
   ffi_func :g_free, [:ptr], :void
   ffi_func :g_object_new_with_properties, [:size_t, :uint32, :ptr, :ptr], :ptr
+  ffi_func :g_object_set_property, [:ptr, :str, :ptr], :void
   ffi_func :g_object_unref, [:ptr], :void
   ffi_func :webkit_web_view_load_uri, [:ptr, :str], :void
   ffi_func :webkit_web_view_load_html, [:ptr, :str, :ptr], :void
@@ -137,6 +142,24 @@ def make_autoplay_webview
   webview
 end
 
+# WebKitGTK 2.52 can enter accelerated compositing during view transitions even
+# when hardware acceleration is disabled (WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER = 2).
+# Disabling GTK animations exposes prefers-reduced-motion: reduce to the web view.
+def disable_animations_without_compositing(webview)
+  settings = Gtk.webkit_web_view_get_settings(webview)
+  return if settings == nil || Gtk.webkit_settings_get_hardware_acceleration_policy(settings) != 2
+
+  gtk_settings = Gtk.gtk_settings_get_default
+  return if gtk_settings == nil
+
+  value = Gtk.GValue_new
+  Gtk.GValue_set_type(value, 0)
+  Gtk.g_value_init(value, 20) # 20 = G_TYPE_BOOLEAN
+  Gtk.g_value_set_boolean(value, 0)
+  Gtk.g_object_set_property(gtk_settings, "gtk-enable-animations", value)
+  Gtk.g_value_unset(value)
+end
+
 module Desktop
   # Opens the window and shows the splash page. icon_path may be empty.
   def self.open(title, width, height, min_width, min_height, icon_path, splash_html, autoplay)
@@ -147,6 +170,7 @@ module Desktop
     Gtk.gtk_window_set_default_size($window, width, height)
     Gtk.gtk_window_set_icon_from_file($window, icon_path, nil) unless icon_path.empty?
     $webview = autoplay ? make_autoplay_webview : Gtk.webkit_web_view_new
+    disable_animations_without_compositing($webview)
     if min_width > 0 || min_height > 0
       Gtk.gtk_widget_set_size_request($webview, min_width > 0 ? min_width : -1, min_height > 0 ? min_height : -1)
     end

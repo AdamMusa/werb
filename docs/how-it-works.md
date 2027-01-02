@@ -48,6 +48,10 @@ Every push runs each runtime on its own system and checks that a page appears,
 then installs each package the way a user would (opens the disk image,
 installs the `.deb`, runs Setup and Uninstall) and starts the installed app.
 
+On Linux systems where WebKitGTK turns hardware acceleration off (such as
+virtual machines or older graphics), the runtime disables GTK animations so
+the window renders reliably; pages will see `prefers-reduced-motion: reduce`.
+
 Phones: see [Mobile](mobile.md).
 
 ---

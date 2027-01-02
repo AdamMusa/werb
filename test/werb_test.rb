@@ -507,6 +507,70 @@ class WerbTest < Minitest::Test
     Gem::Package::TarReader.new(Zlib::GzipReader.new(StringIO.new(gz))).to_h { [_1.full_name, _1.read] }
   end
 
+  def test_linux_shell_disables_gtk_animations_without_hardware_acceleration
+    linux = File.read("#{ROOT}/shell/desktop_linux.rb", encoding: "UTF-8")
+    assert_equal 1, linux.scan("ffi_struct :GValue,").size
+    assert_includes linux, "ffi_struct :GValue, [[:type, :size_t], [:a, :uint64], [:b, :uint64]]"
+    %w[
+      gtk_settings_get_default webkit_web_view_get_settings webkit_settings_get_hardware_acceleration_policy
+      g_value_init g_value_set_boolean g_value_unset g_object_set_property
+    ].each { |sym| assert_includes linux, "ffi_func :#{sym}," }
+    assert_operator linux.index("$webview = autoplay ? make_autoplay_webview : Gtk.webkit_web_view_new"), :<, linux.index("disable_animations_without_compositing($webview)")
+    assert_operator linux.index("disable_animations_without_compositing($webview)"), :<, linux.index("load_html(splash_html)")
+
+    fn_src = linux[/^def disable_animations_without_compositing\(webview\).*?^end$/m] or flunk "Missing disable_animations_without_compositing"
+    gtk = Module.new do
+      class << self
+        attr_accessor :policy, :gtk_settings, :calls
+        def webkit_web_view_get_settings(view) = (view ? :webkit_settings : nil)
+        def webkit_settings_get_hardware_acceleration_policy(settings)
+          raise "nil settings" if settings.nil?
+
+          policy
+        end
+        def gtk_settings_get_default = gtk_settings
+        def GValue_new = { type: :uninitialized }
+        def GValue_set_type(val, type) = (val[:type] = type)
+        def g_value_init(val, type)
+          raise "GValue not zeroed before init" unless val[:type] == 0
+
+          val[:type] = type
+        end
+        def g_value_set_boolean(val, flag)
+          raise "GValue not initialized as boolean" unless val[:type] == 20
+
+          val[:bool] = flag
+        end
+        def g_value_unset(val) = (calls << [:unset, val.dup]; val.clear)
+        def g_object_set_property(obj, prop, val) = (calls << [:set, obj, prop, val.dup])
+      end
+    end
+    sandbox = Module.new do
+      const_set(:Gtk, gtk)
+      module_eval(fn_src, "#{ROOT}/shell/desktop_linux.rb")
+      extend self
+    end
+
+    # When hardware acceleration is disabled (2), turn off GTK animations.
+    gtk.policy, gtk.gtk_settings, gtk.calls = 2, :default_gtk_settings, []
+    sandbox.disable_animations_without_compositing(:webview)
+    assert_equal [[:set, :default_gtk_settings, "gtk-enable-animations", { type: 20, bool: 0 }],
+                  [:unset, { type: 20, bool: 0 }]], gtk.calls
+
+    # Leave animations untouched when hardware acceleration is enabled or settings are unavailable.
+    [0, 1].each do |enabled|
+      gtk.policy, gtk.gtk_settings, gtk.calls = enabled, :default_gtk_settings, []
+      sandbox.disable_animations_without_compositing(:webview)
+      assert_empty gtk.calls
+    end
+    gtk.policy, gtk.gtk_settings, gtk.calls = 2, :default_gtk_settings, []
+    sandbox.disable_animations_without_compositing(nil)
+    assert_empty gtk.calls
+    gtk.policy, gtk.gtk_settings, gtk.calls = 2, nil, []
+    sandbox.disable_animations_without_compositing(:webview)
+    assert_empty gtk.calls
+  end
+
   def test_macos_app_and_packages
     in_app do |dir|
       mac = RbConfig::CONFIG["host_os"].include?("darwin")
