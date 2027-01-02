@@ -35,7 +35,7 @@ end
 | `app.identifier` | Unique id, reverse-domain style | `com.example.<name>` |
 | `app.version` | Three numbers, shown by the system and in file names | `1.0.0` |
 | `app.window` | Initial `width:` and `height:` | 1100 × 760 |
-| `app.window` | Optional `min_width:` and `min_height:` for the desktop web view | System minimum |
+| `app.window` | Optional `min_width:`, `min_height:` and `maximized: true` for desktop windows | System minimum, unmaximized |
 | `app.window` | Optional `autoplay: true` to allow media playback without a user gesture | System policy |
 | `app.icon` | One PNG, converted to `.icns`, `.ico` and the Linux menu icon | `public/icon.png` |
 | `app.icon macos:, windows:, linux:` | Your own `.icns`, `.ico` or `.png` for one system, used as it is | Made from `app.icon` |
@@ -61,6 +61,10 @@ Set either minimum or both, in logical pixels. The minimum applies to the
 page area, excluding the title bar and borders. If the starting size is
 smaller, the window opens at the minimum. Omit a minimum to leave that
 dimension up to the system.
+
+Set `maximized: true` to open the desktop window filling the screen's usable
+area while keeping the title bar, Dock or taskbar, and menu bar. Unmaximizing
+returns to `width:` and `height:`.
 
 Set `autoplay: true` to allow audio and video playback without a prior user
 gesture across macOS, Windows and Linux desktop web views (note: elevated

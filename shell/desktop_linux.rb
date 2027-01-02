@@ -21,6 +21,7 @@ module Gtk
   ffi_func :gtk_window_new, [:int], :ptr
   ffi_func :gtk_window_set_title, [:ptr, :str], :void
   ffi_func :gtk_window_set_default_size, [:ptr, :int, :int], :void
+  ffi_func :gtk_window_maximize, [:ptr], :void
   ffi_func :gtk_widget_set_size_request, [:ptr, :int, :int], :void
   ffi_func :gtk_window_set_icon_from_file, [:ptr, :str, :ptr], :bool
   ffi_func :gtk_container_add, [:ptr, :ptr], :void
@@ -162,7 +163,7 @@ end
 
 module Desktop
   # Opens the window and shows the splash page. icon_path may be empty.
-  def self.open(title, width, height, min_width, min_height, icon_path, splash_html, autoplay)
+  def self.open(title, width, height, min_width, min_height, maximized, icon_path, splash_html, autoplay)
     $app_name = title
     Gtk.gtk_init(nil, nil)
     $window = Gtk.gtk_window_new(0)
@@ -179,6 +180,7 @@ module Desktop
     Gtk.connect_destroy($window, "destroy", method(:window_closed), nil, nil, 0)
     Gtk.gtk_container_add($window, $webview)
     load_html(splash_html)
+    Gtk.gtk_window_maximize($window) if maximized
     Gtk.gtk_widget_show_all($window)
     note "window created"
   end
