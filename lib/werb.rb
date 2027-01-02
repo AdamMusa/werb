@@ -183,6 +183,9 @@ module Werb
     # app.macos identity: "Developer ID Application: Your Company (TEAMID)"
     # app.macos notarize: "werb"             a keychain profile from `xcrun notarytool store-credentials werb`
     # app.macos sign: false                  ad hoc only
+    #
+    # Minimum macOS version (LSMinimumSystemVersion in Info.plist, default and minimum "11.0"):
+    # app.macos minimum_version: "14.0"
     def macos(**options) = @macos.merge!(options.transform_keys(&:to_s))
 
     # app.linux depends: ["ffmpeg", "libc6 (>= 2.38)"]   extra Debian package dependencies (.deb)
@@ -326,6 +329,7 @@ module Werb
     def license     = data["license"] || "Proprietary"
     def publisher   = data["publisher"] || name
     def maintainer  = "#{publisher} <#{data["email"] || "nobody@localhost"}>"
+    def macos_minimum_version = data.dig("macos", "minimum_version") || "11.0"
     def linux_depends = Array(data.dig("linux", "depends"))
 
     ICON_KINDS = { "macos" => %w[.icns], "windows" => %w[.ico], "linux" => %w[.png .svg], "ios" => %w[.png], "android" => %w[.png] }.freeze
@@ -393,9 +397,17 @@ module Werb
         problem("app.permissions does not know #{name}: (it knows #{PERMISSIONS.join(", ")})") unless PERMISSIONS.include?(name)
         problem("app.permissions #{name}: needs the reason shown to the user, as text") if reason.to_s.strip.empty? || reason.to_s.match?(/[\r\n\0]/)
       end
-      { "ios" => %w[identity profile team sign], "macos" => %w[identity team notarize sign], "linux" => %w[depends], "android" => %w[keystore password processors] }.each do |system, known|
+      { "ios" => %w[identity profile team sign], "macos" => %w[identity team notarize sign minimum_version], "linux" => %w[depends], "android" => %w[keystore password processors] }.each do |system, known|
         unknown = (data[system] || {}).keys - known
         problem("app.#{system} does not know #{unknown.first}: (it knows #{known.join(", ")})") unless unknown.empty?
+      end
+      minimum_macos = data.dig("macos", "minimum_version")
+      unless minimum_macos.nil?
+        if !minimum_macos.is_a?(String) || !minimum_macos.match?(/\A\d+\.\d+(?:\.\d+)?\z/)
+          problem("app.macos minimum_version: must look like \"14.0\" or \"15.2.1\"")
+        elsif minimum_macos.split(".").first.to_i < 11
+          problem("app.macos minimum_version: must be \"11.0\" or higher")
+        end
       end
       depends = data.dig("linux", "depends")
       unless depends.nil? || (depends.is_a?(Array) && depends.all? { _1.is_a?(String) && _1.match?(DEB_DEPENDENCY) })

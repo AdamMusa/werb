@@ -513,12 +513,37 @@ class WerbTest < Minitest::Test
       result = builder(dir, "macos-arm64", mac ? %w[dmg zip] : %w[zip]).build
       assert File.file?("#{result[:app]}/Contents/MacOS/BlueWhale")
       assert_includes File.read("#{result[:app]}/Contents/Info.plist"), "com.example.bluewhale"
+      assert_includes File.read("#{result[:app]}/Contents/Info.plist"), "<key>LSMinimumSystemVersion</key><string>11.0</string>"
       assert_includes File.read("#{result[:app]}/Contents/Info.plist"), "<key>MallocSpaceEfficient</key><string>1</string>"
       assert_includes File.read("#{result[:app]}/Contents/Resources/desktop.conf"), "name=Blue Whale"
       assert_equal "PK".b, File.binread(result[:zip], 2)
       assert_operator File.size(result[:dmg]), :>, 100_000 if mac
       error = assert_raises(Werb::Error) { builder(dir, "macos-arm64", ["deb"]) }
       assert_match(/cannot be built as deb/, error.message)
+    end
+  end
+
+  def test_macos_minimum_version
+    in_app do |dir|
+      config = configure(dir, '  app.macos minimum_version: "15.0"')
+      result = Werb::Builder.new(config, platform: "macos-arm64").build
+      plist = File.read("#{result[:app]}/Contents/Info.plist")
+      assert_includes plist, "<key>LSMinimumSystemVersion</key><string>15.0</string>"
+      refute_includes File.read("#{result[:app]}/Contents/Resources/desktop.conf"), "minimum_version"
+
+      assert_equal "11.0", configure(dir, '  app.macos minimum_version: "11.0"').validate!.macos_minimum_version
+      assert_equal "14.2.1", configure(dir, '  app.macos minimum_version: "14.2.1"').validate!.macos_minimum_version
+      assert_equal "11.0", configure(dir, "  app.macos minimum_version: nil").validate!.macos_minimum_version
+
+      %w[15 15.0 "15" "15.0.0.1" "" false].each do |bad|
+        error = assert_raises(Werb::Error, bad) { configure(dir, "  app.macos minimum_version: #{bad}").validate! }
+        assert_match(/app\.macos minimum_version: must look like/, error.message)
+      end
+
+      %w["10.15" "10.15.7" "10.0" "9.9" "2.0" "0.0"].each do |too_low|
+        error = assert_raises(Werb::Error, too_low) { configure(dir, "  app.macos minimum_version: #{too_low}").validate! }
+        assert_match(/app\.macos minimum_version: must be "11\.0" or higher/, error.message)
+      end
     end
   end
 

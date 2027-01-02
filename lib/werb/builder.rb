@@ -393,7 +393,7 @@ module Werb
         "CFBundleName" => @config.name, "CFBundleDisplayName" => @config.name,
         "CFBundleIdentifier" => @config.identifier, "CFBundleExecutable" => executable,
         "CFBundleShortVersionString" => @config.version, "CFBundleVersion" => @config.version,
-        "CFBundlePackageType" => "APPL", "LSMinimumSystemVersion" => "11.0",
+        "CFBundlePackageType" => "APPL", "LSMinimumSystemVersion" => @config.macos_minimum_version,
         "LSApplicationCategoryType" => "public.app-category.productivity"
       }
       entries["NSHumanReadableCopyright"] = @config.copyright if @config.copyright
